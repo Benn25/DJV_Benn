@@ -351,8 +351,10 @@ namespace djv
             //! A preview of the frame under the cursor.
             bool preview = true;
             //! The timeline of each file being compared, under the current
-            //! file's.
-            bool compareTimelines = false;
+            //! file's: seen together, it shows where one of the pictures
+            //! runs out. Saved under a new key, so the old default of off
+            //! does not keep it hidden.
+            bool compareTimelines = true;
             // Whether media is shown in the timeline at all. Separate from
             // the two below rather than setting them, so that turning it off
             // and on again does not forget which of them was wanted.

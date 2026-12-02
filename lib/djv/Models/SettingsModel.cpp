@@ -1069,7 +1069,7 @@ namespace djv
             json["AutoScroll"] = value.autoScroll;
             json["StopOnScrub"] = value.stopOnScrub;
             json["Preview"] = value.preview;
-            json["CompareTimelines"] = value.compareTimelines;
+            json["CompareTimelines2"] = value.compareTimelines;
             json["TrackMedia"] = value.trackMedia;
             json["Thumbnails"] = value.thumbnails;
             json["ThumbnailSize"] = to_string(value.thumbnailSize);
@@ -1322,9 +1322,9 @@ namespace djv
             {
                 json.at("Preview").get_to(value.preview);
             }
-            if (json.contains("CompareTimelines"))
+            if (json.contains("CompareTimelines2"))
             {
-                json.at("CompareTimelines").get_to(value.compareTimelines);
+                json.at("CompareTimelines2").get_to(value.compareTimelines);
             }
             // Asked for rather than required, so settings written before this
             // still load the rest of the timeline.

@@ -30,6 +30,7 @@
 #include <ftk/UI/Spacer.h>
 #include <ftk/Core/Context.h>
 #include <ftk/Core/Format.h>
+#include <ftk/Core/Math.h>
 #include <ftk/Core/LogSystem.h>
 #include <ftk/Core/String.h>
 #include <ftk/Core/Timer.h>
@@ -42,6 +43,7 @@
 #include <chrono>
 
 #include <cmath>
+#include <limits>
 #include <regex>
 
 
@@ -236,7 +238,9 @@ namespace djv
                 Shuttle,
                 Draw,
                 Erase,
-                Probe
+                Probe,
+                WipeMove,
+                WipeRotate
             };
             struct MouseData
             {
@@ -311,6 +315,24 @@ namespace djv
             bool waveformOverlay = false;
             std::shared_ptr<ScopesWidget> waveformOverlayWidget;
             ftk::V2I pointerPos;
+
+            //! The wipe's line and handle: shown as the pointer comes near
+            //! them, fading in over the last few tens of pixels.
+            float wipeScale = 1.F;
+            float wipeAlpha = 0.F;
+            WipePart wipeHover = WipePart::None;
+            struct WipeDrag
+            {
+                ftk::V2I last;
+                ftk::V2F center;
+                float rotation = 0.F;
+                float lastAngle = 0.F;
+            };
+            WipeDrag wipeDrag;
+            //! For the double click that resets what was clicked.
+            std::chrono::steady_clock::time_point wipeClickTime;
+            WipePart wipeClickPart = WipePart::None;
+            ftk::V2I wipeClickPos;
             //! The side of the screen the overlays -- the waveform and the
             //! probe's report -- are on, away from the pointer: chosen as it
             //! moves, and at the start of a drag, kept until it ends.
@@ -1209,6 +1231,16 @@ namespace djv
             }
             switch (p.mouse.mode)
             {
+            case Private::MouseMode::None:
+                if (ftk::MouseButton::None == event.button)
+                {
+                    _wipeHoverUpdate(event.pos - getGeometry().min);
+                }
+                break;
+            case Private::MouseMode::WipeMove:
+            case Private::MouseMode::WipeRotate:
+                _wipeDragMove(event.pos - getGeometry().min);
+                break;
             case Private::MouseMode::Draw:
                 _drawContinue(event.pos - getGeometry().min);
                 break;
@@ -1259,8 +1291,61 @@ namespace djv
 
         void Viewport::mousePressEvent(ftk::MouseClickEvent& event)
         {
-            tl::ui::Viewport::mousePressEvent(event);
             FTK_P();
+            // The wipe's line and its handle take the left button before
+            // anything else: dragging the line moves it, the handle turns
+            // it, and a double click puts back what it was clicked on.
+            if (ftk::MouseButton::Left == event.button &&
+                0 == event.modifiers &&
+                isInputEnabled() &&
+                !p.drawModel->isEnabled())
+            {
+                const ftk::V2I pos = event.pos - getGeometry().min;
+                const WipePart part = _wipeHit(pos);
+                if (part != WipePart::None)
+                {
+                    event.accept = true;
+                    takeKeyFocus();
+                    const auto now = std::chrono::steady_clock::now();
+                    const int slop = static_cast<int>(6.F * p.wipeScale);
+                    const bool twice =
+                        part == p.wipeClickPart &&
+                        now - p.wipeClickTime <= std::chrono::milliseconds(500) &&
+                        std::abs(pos.x - p.wipeClickPos.x) <= slop &&
+                        std::abs(pos.y - p.wipeClickPos.y) <= slop;
+                    p.wipeClickPart = twice ? WipePart::None : part;
+                    p.wipeClickTime = now;
+                    p.wipeClickPos = pos;
+                    tl::CompareOptions options = getCompareOptions();
+                    if (twice)
+                    {
+                        if (WipePart::Handle == part)
+                        {
+                            options.wipeRotation = tl::CompareOptions().wipeRotation;
+                        }
+                        else
+                        {
+                            options.wipeCenter = tl::CompareOptions().wipeCenter;
+                        }
+                        setCompareOptions(options);
+                        _wipeHoverUpdate(pos);
+                        return;
+                    }
+                    const WipeGeometry g = _wipeGeometry();
+                    p.mouse.mode = WipePart::Line == part ?
+                        Private::MouseMode::WipeMove :
+                        Private::MouseMode::WipeRotate;
+                    p.wipeDrag.last = pos;
+                    p.wipeDrag.center = options.wipeCenter;
+                    p.wipeDrag.rotation = options.wipeRotation;
+                    p.wipeDrag.lastAngle = ftk::rad2deg(std::atan2(
+                        pos.y - g.center.y,
+                        pos.x - g.center.x));
+                    setDrawUpdate();
+                    return;
+                }
+            }
+            tl::ui::Viewport::mousePressEvent(event);
             // Where the overlays go for the drag that starts here.
             _overlaysSideUpdate(event.pos);
             // Shuttling is ours rather than the base class's, so it needs
@@ -1528,6 +1613,7 @@ namespace djv
                 }
             }
             p.mouse = Private::MouseData();
+            _wipeHoverUpdate(event.pos - getGeometry().min);
         }
 
         void Viewport::mouseEnterEvent(ftk::MouseEnterEvent& event)
@@ -1540,6 +1626,7 @@ namespace djv
         {
             tl::ui::Viewport::mouseLeaveEvent();
             _cursorUpdate();
+            _wipeHoverUpdate(ftk::V2I(-1000000, -1000000));
         }
 
         void Viewport::_cursorUpdate()
@@ -1552,6 +1639,164 @@ namespace djv
                     ftk::CursorShape::Crosshair :
                     ftk::CursorShape::Arrow);
             }
+        }
+
+        Viewport::WipeGeometry Viewport::_wipeGeometry() const
+        {
+            FTK_P();
+            WipeGeometry out;
+            if (p.compare != tl::Compare::Wipe)
+            {
+                return out;
+            }
+            const auto boxes = _sourceBoxes();
+            const double zoom = getZoom();
+            if (boxes.empty() || zoom <= 0.0)
+            {
+                return out;
+            }
+            const ftk::Box2I& box = boxes[0];
+            const ftk::V2I& viewPos = getViewPos();
+            const tl::CompareOptions& options = getCompareOptions();
+            const float z = static_cast<float>(zoom);
+            // Where the renderer puts it: the center as a fraction of A's
+            // box, from the corner of the render space.
+            out.center = ftk::V2F(
+                viewPos.x + box.w() * options.wipeCenter.x * z,
+                viewPos.y + box.h() * options.wipeCenter.y * z);
+            // The renderer's line is a quarter turn from the rotation:
+            // vertical at none.
+            const float a = ftk::deg2rad(options.wipeRotation + 90.F);
+            out.dir = ftk::V2F(std::cos(a), std::sin(a));
+            // The handle a quarter of the image's smaller side from the
+            // center, up the line at no rotation.
+            const float distance = std::min(box.w(), box.h()) * .25F * z;
+            out.handle = ftk::V2F(
+                out.center.x - out.dir.x * distance,
+                out.center.y - out.dir.y * distance);
+            out.imageMin = ftk::V2F(viewPos.x + box.min.x * z, viewPos.y + box.min.y * z);
+            out.imageMax = ftk::V2F(
+                out.imageMin.x + box.w() * z,
+                out.imageMin.y + box.h() * z);
+            out.valid = true;
+            return out;
+        }
+
+        Viewport::WipePart Viewport::_wipeHit(const ftk::V2I& widgetPos, float* nearest) const
+        {
+            FTK_P();
+            if (nearest)
+            {
+                *nearest = std::numeric_limits<float>::max();
+            }
+            const WipeGeometry g = _wipeGeometry();
+            if (!g.valid)
+            {
+                return WipePart::None;
+            }
+            const float s = p.wipeScale;
+            const float x = static_cast<float>(widgetPos.x);
+            const float y = static_cast<float>(widgetPos.y);
+            const float handle = std::hypot(x - g.handle.x, y - g.handle.y);
+            // The line only over the picture, which is all it divides.
+            const float line = std::fabs((x - g.center.x) * g.dir.y - (y - g.center.y) * g.dir.x);
+            const auto inside = [&g, x, y](float margin)
+            {
+                return
+                    x >= g.imageMin.x - margin && x <= g.imageMax.x + margin &&
+                    y >= g.imageMin.y - margin && y <= g.imageMax.y + margin;
+            };
+            if (nearest)
+            {
+                *nearest = std::min(handle, inside(60.F * s) ? line : std::numeric_limits<float>::max());
+            }
+            if (handle <= 11.F * s)
+            {
+                return WipePart::Handle;
+            }
+            if (line <= 6.F * s && inside(6.F * s))
+            {
+                return WipePart::Line;
+            }
+            return WipePart::None;
+        }
+
+        void Viewport::_wipeHoverUpdate(const ftk::V2I& widgetPos)
+        {
+            FTK_P();
+            float nearest = std::numeric_limits<float>::max();
+            WipePart part = WipePart::None;
+            if (isInputEnabled() && _isMouseInside() && !p.drawModel->isEnabled())
+            {
+                part = _wipeHit(widgetPos, &nearest);
+            }
+            // Fully there within fifteen pixels, gone past sixty.
+            const float s = p.wipeScale;
+            const float alpha = std::clamp((60.F * s - nearest) / (45.F * s), 0.F, 1.F);
+            if (alpha != p.wipeAlpha || part != p.wipeHover)
+            {
+                p.wipeAlpha = alpha;
+                p.wipeHover = part;
+                setDrawUpdate();
+            }
+        }
+
+        void Viewport::_wipeDragMove(const ftk::V2I& widgetPos)
+        {
+            FTK_P();
+            const WipeGeometry g = _wipeGeometry();
+            if (!g.valid)
+            {
+                return;
+            }
+            // Shift is finer and Ctrl snaps, as in Blender; read as they
+            // are now, so they can be pressed during the drag.
+            const SDL_Keymod mod = SDL_GetModState();
+            const float k = (mod & SDL_KMOD_SHIFT) ? .1F : 1.F;
+            const bool snap = (mod & SDL_KMOD_CTRL) != 0;
+            tl::CompareOptions options = getCompareOptions();
+            if (Private::MouseMode::WipeMove == p.mouse.mode)
+            {
+                const float w = std::max(g.imageMax.x - g.imageMin.x, 1.F);
+                const float h = std::max(g.imageMax.y - g.imageMin.y, 1.F);
+                p.wipeDrag.center.x += (widgetPos.x - p.wipeDrag.last.x) * k / w;
+                p.wipeDrag.center.y += (widgetPos.y - p.wipeDrag.last.y) * k / h;
+                // Kept on the picture, where the line can be found again.
+                ftk::V2F center(
+                    std::clamp(p.wipeDrag.center.x, 0.F, 1.F),
+                    std::clamp(p.wipeDrag.center.y, 0.F, 1.F));
+                if (snap)
+                {
+                    center.x = std::round(center.x * 20.F) / 20.F;
+                    center.y = std::round(center.y * 20.F) / 20.F;
+                }
+                options.wipeCenter = center;
+            }
+            else
+            {
+                const float angle = ftk::rad2deg(std::atan2(
+                    widgetPos.y - g.center.y,
+                    widgetPos.x - g.center.x));
+                float d = angle - p.wipeDrag.lastAngle;
+                while (d > 180.F) d -= 360.F;
+                while (d < -180.F) d += 360.F;
+                p.wipeDrag.lastAngle = angle;
+                p.wipeDrag.rotation += d * k;
+                float rotation = p.wipeDrag.rotation;
+                if (snap)
+                {
+                    rotation = std::round(rotation / 15.F) * 15.F;
+                }
+                rotation = std::fmod(rotation, 360.F);
+                if (rotation < 0.F)
+                {
+                    rotation += 360.F;
+                }
+                options.wipeRotation = rotation;
+            }
+            p.wipeDrag.last = widgetPos;
+            setCompareOptions(options);
+            setDrawUpdate();
         }
 
         std::vector<ftk::Box2I> Viewport::_sourceBoxes() const
@@ -1904,6 +2149,201 @@ namespace djv
         {
             tl::ui::Viewport::drawOverlayEvent(drawRect, event);
             FTK_P();
+            p.wipeScale = event.displayScale;
+
+            // The wipe's line, and the handle that turns it, as the pointer
+            // comes near; under everything else drawn here.
+            const bool wipeDragging =
+                Private::MouseMode::WipeMove == p.mouse.mode ||
+                Private::MouseMode::WipeRotate == p.mouse.mode;
+            const float wipeAlpha = wipeDragging ? 1.F : p.wipeAlpha;
+            const WipeGeometry wipe = wipeAlpha > 0.F ? _wipeGeometry() : WipeGeometry();
+            if (wipe.valid)
+            {
+                const float s = event.displayScale;
+                const ftk::Box2I& g = getGeometry();
+                const ftk::V2F o(g.min.x, g.min.y);
+                const ftk::Color4F accent = event.style->getColorRole(ftk::ColorRole::Checked);
+                // Each triangle both ways round: the renderer culls one.
+                const auto addTriangle = [](ftk::TriMesh2F& mesh, size_t a, size_t b, size_t c)
+                {
+                    ftk::Triangle2 t;
+                    t.v[0] = ftk::Vertex2(a, 0, a);
+                    t.v[1] = ftk::Vertex2(b, 0, b);
+                    t.v[2] = ftk::Vertex2(c, 0, c);
+                    mesh.triangles.push_back(t);
+                    std::swap(t.v[1], t.v[2]);
+                    mesh.triangles.push_back(t);
+                };
+                const auto v4 = [](const ftk::Color4F& c)
+                {
+                    return ftk::V4F(c.r, c.g, c.b, c.a);
+                };
+                // Smoothed edges without multisampling: the line is a band
+                // across its width, and the handle and the center rings
+                // out from their middle, each going clear over the last
+                // pixel. One mesh each, drawn in one call.
+                typedef std::vector<std::pair<float, ftk::Color4F> > Profile;
+                const auto bandMesh = [&](const Profile& profile)
+                {
+                    const float length =
+                        (wipe.imageMax.x - wipe.imageMin.x) +
+                        (wipe.imageMax.y - wipe.imageMin.y);
+                    const ftk::V2F n(-wipe.dir.y, wipe.dir.x);
+                    const ftk::V2F d(wipe.dir.x * length, wipe.dir.y * length);
+                    const ftk::V2F c(o.x + wipe.center.x, o.y + wipe.center.y);
+                    ftk::TriMesh2F mesh;
+                    for (const auto& stop : profile)
+                    {
+                        mesh.v.push_back(ftk::V2F(c.x - d.x + n.x * stop.first, c.y - d.y + n.y * stop.first));
+                        mesh.v.push_back(ftk::V2F(c.x + d.x + n.x * stop.first, c.y + d.y + n.y * stop.first));
+                        mesh.c.push_back(v4(stop.second));
+                        mesh.c.push_back(v4(stop.second));
+                    }
+                    for (size_t i = 0; i + 1 < profile.size(); ++i)
+                    {
+                        const size_t a = i * 2 + 1;
+                        addTriangle(mesh, a, a + 1, a + 3);
+                        addTriangle(mesh, a, a + 3, a + 2);
+                    }
+                    return mesh;
+                };
+                const auto discMesh = [&](const ftk::V2F& center, const Profile& profile)
+                {
+                    const ftk::V2F c(o.x + center.x, o.y + center.y);
+                    const size_t count = 40;
+                    ftk::TriMesh2F mesh;
+                    mesh.v.push_back(c);
+                    mesh.c.push_back(v4(profile.front().second));
+                    for (const auto& stop : profile)
+                    {
+                        for (size_t i = 0; i < count; ++i)
+                        {
+                            const float a = i * 2.F * 3.14159265F / count;
+                            mesh.v.push_back(ftk::V2F(
+                                c.x + std::cos(a) * stop.first,
+                                c.y + std::sin(a) * stop.first));
+                            mesh.c.push_back(v4(stop.second));
+                        }
+                    }
+                    for (size_t i = 0; i < count; ++i)
+                    {
+                        addTriangle(mesh, 1, 2 + i, 2 + (i + 1) % count);
+                    }
+                    for (size_t r = 0; r + 1 < profile.size(); ++r)
+                    {
+                        const size_t inner = 2 + r * count;
+                        const size_t outer = inner + count;
+                        for (size_t i = 0; i < count; ++i)
+                        {
+                            const size_t j = (i + 1) % count;
+                            addTriangle(mesh, inner + i, outer + i, outer + j);
+                            addTriangle(mesh, inner + i, outer + j, inner + j);
+                        }
+                    }
+                    return mesh;
+                };
+                const ftk::Color4F light(.92F, .92F, .92F);
+                const ftk::Color4F dark(0.F, 0.F, 0.F, .55F);
+                const ftk::Color4F clear(0.F, 0.F, 0.F, 0.F);
+                const ftk::Color4F inner(.15F, .15F, .15F);
+                const ftk::Color4F tint(1.F, 1.F, 1.F, wipeAlpha);
+
+                const bool clipRectEnabledPrev = event.render->getClipRectEnabled();
+                const ftk::Box2I clipRectPrev = event.render->getClipRect();
+                event.render->setClipRectEnabled(true);
+                const ftk::Box2I viewClip = ftk::intersect(g, clipRectPrev);
+
+                // The line over the picture only, edged dark so it shows on
+                // anything.
+                const ftk::Box2I imageBox(
+                    static_cast<int>(std::floor(o.x + wipe.imageMin.x)),
+                    static_cast<int>(std::floor(o.y + wipe.imageMin.y)),
+                    std::max(1, static_cast<int>(std::ceil(wipe.imageMax.x - wipe.imageMin.x))),
+                    std::max(1, static_cast<int>(std::ceil(wipe.imageMax.y - wipe.imageMin.y))));
+                event.render->setClipRect(ftk::intersect(imageBox, viewClip));
+                const bool lineHot =
+                    Private::MouseMode::WipeMove == p.mouse.mode ||
+                    (!wipeDragging && WipePart::Line == p.wipeHover);
+                const ftk::Color4F lineColor = lineHot ? accent : light;
+                event.render->drawColorMesh(
+                    bandMesh({
+                        { -2.5F * s, clear },
+                        { -1.75F * s, dark },
+                        { -.75F * s, lineColor },
+                        { .75F * s, lineColor },
+                        { 1.75F * s, dark },
+                        { 2.5F * s, clear } }),
+                    tint);
+
+                // The center the line turns about: a small dot on it.
+                event.render->drawColorMesh(
+                    discMesh(wipe.center, {
+                        { 1.5F * s, inner },
+                        { 2.5F * s, lineColor },
+                        { 3.F * s, lineColor },
+                        { 4.F * s, clear } }),
+                    tint);
+
+                // The handle: a ring on the line, filled with the accent
+                // while it is under the pointer or turning.
+                event.render->setClipRect(viewClip);
+                const bool handleHot =
+                    Private::MouseMode::WipeRotate == p.mouse.mode ||
+                    (!wipeDragging && WipePart::Handle == p.wipeHover);
+                const ftk::Color4F ringColor = handleHot ? accent : light;
+                const ftk::Color4F middle = handleHot ? light : inner;
+                event.render->drawColorMesh(
+                    discMesh(wipe.handle, {
+                        { 3.5F * s, middle },
+                        { 4.5F * s, ringColor },
+                        { 7.F * s, ringColor },
+                        { 8.F * s, ftk::Color4F(0.F, 0.F, 0.F, .6F) },
+                        { 9.F * s, ftk::Color4F(0.F, 0.F, 0.F, .6F) },
+                        { 10.F * s, clear } }),
+                    tint);
+
+                // The value being changed, by the pointer.
+                if (wipeDragging)
+                {
+                    const tl::CompareOptions& options = getCompareOptions();
+                    const std::string text = Private::MouseMode::WipeRotate == p.mouse.mode ?
+                        ftk::Format("{0}\xC2\xB0").arg(options.wipeRotation, 1).str() :
+                        ftk::Format("X {0}  Y {1}").
+                            arg(options.wipeCenter.x, 3).
+                            arg(options.wipeCenter.y, 3).str();
+                    const ftk::FontInfo fontInfo = event.style->getFont(ftk::FontType::Regular, s);
+                    const ftk::FontMetrics fontMetrics = event.fontSystem->getMetrics(fontInfo);
+                    const ftk::Size2I textSize = event.fontSystem->getSize(text, fontInfo);
+                    const int margin = event.style->getSizeRole(ftk::SizeRole::MarginInside, s);
+                    const int below = static_cast<int>(26.F * s);
+                    const ftk::V2I& c = p.pointerPos;
+                    ftk::Box2I box(
+                        c.x - textSize.w / 2 - margin,
+                        c.y + below,
+                        textSize.w + margin * 2,
+                        fontMetrics.lineHeight + margin * 2);
+                    if (box.max.y > g.max.y)
+                    {
+                        box = ftk::Box2I(box.min.x, c.y - below - box.h(), box.w(), box.h());
+                    }
+                    box = ftk::Box2I(
+                        std::clamp(box.min.x, g.min.x, std::max(g.min.x, g.max.x - box.w() + 1)),
+                        std::clamp(box.min.y, g.min.y, std::max(g.min.y, g.max.y - box.h() + 1)),
+                        box.w(),
+                        box.h());
+                    event.render->drawRect(box, event.style->getColorRole(ftk::ColorRole::Overlay));
+                    event.render->drawText(
+                        event.fontSystem->getGlyphs(text, fontInfo),
+                        fontMetrics,
+                        ftk::V2I(box.min.x + margin, box.min.y + margin),
+                        event.style->getColorRole(ftk::ColorRole::Text));
+                }
+
+                event.render->setClipRectEnabled(clipRectEnabledPrev);
+                event.render->setClipRect(clipRectPrev);
+            }
+
             // A hole in the sequence: the frame shown is one held over it,
             // which looks just like a render that stopped. Said as long as
             // it lasts, top middle, in a color nothing else here uses, and

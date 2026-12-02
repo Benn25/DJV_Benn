@@ -190,6 +190,27 @@ namespace djv
             double _presentZoomMin() const;
             void _shuttleMove(const ftk::V2F&);
             void _shuttleEnd();
+
+            //! The wipe's dividing line and its rotation handle, in
+            //! widget-local coordinates, when the wipe is shown.
+            struct WipeGeometry
+            {
+                bool valid = false;
+                ftk::V2F center;
+                //! Along the line; the handle is the other way from it.
+                ftk::V2F dir;
+                ftk::V2F handle;
+                ftk::V2F imageMin;
+                ftk::V2F imageMax;
+            };
+            WipeGeometry _wipeGeometry() const;
+
+            //! The part of the wipe under a widget-local position, and how
+            //! near the pointer is to the line or the handle.
+            enum class WipePart { None, Line, Handle };
+            WipePart _wipeHit(const ftk::V2I& widgetPos, float* nearest = nullptr) const;
+            void _wipeHoverUpdate(const ftk::V2I& widgetPos);
+            void _wipeDragMove(const ftk::V2I& widgetPos);
             void _log(const std::string&);
             void _playbackStats();
 

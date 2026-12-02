@@ -14,6 +14,7 @@
 #include <ftk/Core/String.h>
 
 #include <algorithm>
+#include <set>
 #include <cctype>
 #include <cmath>
 #include <cstdlib>
@@ -34,6 +35,24 @@ namespace djv
 {
     namespace models
     {
+        namespace
+        {
+            //! Pictures and movies saved for showing: their pixels are the
+            //! display's already, sRGB, and a render saved as one has the
+            //! view in it. Unlike an EXR, which holds light.
+            bool isDisplayReferred(const std::string& extLower)
+            {
+                static const std::set<std::string> exts =
+                {
+                    ".jpg", ".jpeg", ".png", ".gif", ".bmp", ".tga", ".webp",
+                    ".avif", ".heic",
+                    ".mp4", ".m4v", ".mov", ".mkv", ".avi", ".webm",
+                    ".mpg", ".mpeg", ".wmv"
+                };
+                return exts.count(extLower) > 0;
+            }
+        }
+
         namespace
         {
 #if defined(TLRENDER_OCIO)
@@ -391,15 +410,19 @@ namespace djv
                     {
                         const char* colorSpace =
                             d.config->getColorSpaceFromFilepath(path.c_str());
+                        // Except a picture or a movie that only the default
+                        // rule answers for: that rule is the answer for light,
+                        // linear, and showed one washed out. It is left to the
+                        // byte images' role below, sRGB in Blender's.
+                        const bool defaultOnly =
+                            d.config->filepathOnlyMatchesDefaultRule(path.c_str());
                         if (colorSpace &&
                             colorSpace[0] &&
-                            d.config->getColorSpace(colorSpace))
+                            d.config->getColorSpace(colorSpace) &&
+                            !(defaultOnly && isDisplayReferred(ext)))
                         {
                             out = colorSpace;
-                            source =
-                                d.config->filepathOnlyMatchesDefaultRule(path.c_str()) ?
-                                "default rule" :
-                                "file rules";
+                            source = defaultOnly ? "default rule" : "file rules";
                         }
                     }
                     catch (const std::exception&)
@@ -804,8 +827,8 @@ namespace djv
                 _logInput(p.activeFiles[0].first, label);
             }
 
-            // A JPG by itself is shown with the Standard view, when the
-            // display has one: see setJPGStandardView().
+            // A picture or a movie by itself is shown with the Standard
+            // view, when the display has one: see setJPGStandardView().
             if (out.enabled &&
                 p.jpgStandardView->get() &&
                 !p.activeFiles.empty())
@@ -813,7 +836,7 @@ namespace djv
                 std::string ext = std::filesystem::path(p.activeFiles[0].first).extension().string();
                 std::transform(ext.begin(), ext.end(), ext.begin(),
                     [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-                if (".jpg" == ext || ".jpeg" == ext)
+                if (isDisplayReferred(ext))
                 {
 #if defined(TLRENDER_OCIO)
                     if (p.ocioConfig)

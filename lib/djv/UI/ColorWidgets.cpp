@@ -109,13 +109,14 @@ namespace djv
 
             p.jpgStandardCheckBox = djv::ui::CheckBox::create(context, "Standard view");
             p.jpgStandardCheckBox->setTooltip(
-                "Show a JPG with the display's Standard view rather than the "
-                "one chosen, as Blender's image editor shows a picture: a JPG "
-                "saved from a render has the view in it already, and a second "
-                "one over it washes it out.\n"
-                "Only a JPG shown by itself. A layer stack has one view for all "
-                "its layers; give a JPG layer the \"View inverse\" color space "
-                "in the Layers tool instead.");
+                "Show a picture or a movie (JPG, PNG, MP4, MOV...) with the "
+                "display's Standard view rather than the one chosen, as "
+                "Blender's image editor shows a picture: one saved from a "
+                "render has the view in it already, and a second one over it "
+                "washes it out. EXRs keep the view chosen.\n"
+                "Only one shown by itself. A layer stack has one view for all "
+                "its layers; give such a layer the \"View inverse\" color "
+                "space in the Layers tool instead.");
             p.shownWithLabel = ftk::Label::create(context);
 
             p.enabledCheckBox = djv::ui::CheckBox::create(context);
@@ -231,7 +232,7 @@ namespace djv
             p.formLayout->addRow("Display:", p.displayComboBox);
             p.formLayout->addRow("View:", p.viewComboBox);
             p.formLayout->addRow("Look:", p.lookComboBox);
-            p.formLayout->addRow("JPG:", p.jpgStandardCheckBox);
+            p.formLayout->addRow("JPG, PNG, video:", p.jpgStandardCheckBox);
             p.formLayout->addRow("Shown with:", p.shownWithLabel);
             p.formLayout->setRowVisible(p.shownWithLabel, false);
             // The extension and its color space are on two rows. On one,

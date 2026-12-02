@@ -602,6 +602,29 @@ namespace djv
             return _p->report;
         }
 
+        std::shared_ptr<ftk::IObservable<ui::ExportProgress> > App::observeExportProgress() const
+        {
+            return _p->exportProgress;
+        }
+
+        void App::setExportProgress(const ui::ExportProgress& value)
+        {
+            _p->exportProgress->setAlways(value);
+        }
+
+        void App::setExportCancel(const std::function<void()>& value)
+        {
+            _p->exportCancel = value;
+        }
+
+        void App::cancelExport()
+        {
+            if (_p->exportCancel)
+            {
+                _p->exportCancel();
+            }
+        }
+
         const std::vector<OTIO_NS::RationalTime>& App::getRefreshMarks() const
         {
             return _p->refreshMarks;

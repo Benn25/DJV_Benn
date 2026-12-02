@@ -5,6 +5,7 @@
 
 #include <djv/App/App.h>
 #include <djv/App/SingleInstance.h>
+#include <djv/UI/ExportWidget.h>
 
 #include <djv/Models/AnnotationsModel.h>
 #include <djv/Models/SettingsKeys.h>
@@ -178,6 +179,8 @@ namespace djv
             std::shared_ptr<ftk::Observable<std::shared_ptr<tl::Player> > > player;
             std::shared_ptr<ftk::Observable<std::string> > report;
             std::shared_ptr<ftk::Observable<bool> > lowMemory;
+            std::shared_ptr<ftk::Observable<ui::ExportProgress> > exportProgress;
+            std::function<void()> exportCancel;
             std::shared_ptr<ftk::Observable<std::optional<models::LayerStack> > > layerStack;
             std::shared_ptr<models::ColorModel> colorModel;
             std::shared_ptr<ui::ColorResetDialog> colorResetDialog;

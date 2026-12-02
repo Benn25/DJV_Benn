@@ -4,9 +4,13 @@
 #include <djv/App/ExportTool.h>
 
 #include <djv/App/App.h>
+#include <djv/App/MainWindow.h>
+#include <djv/UI/Viewport.h>
 #include <djv/UI/ExportWidget.h>
 
 #include <tlRender/Timeline/Player.h>
+
+#include <ftk/Core/Format.h>
 
 namespace djv
 {
@@ -44,6 +48,52 @@ namespace djv
                 app->getTimeUnitsModel());
 
             _setWidget(p.widget);
+
+            // The export runs in the background: drawn in the main window's
+            // context, and followed in the status bar, which also cancels it.
+            std::weak_ptr<App> appWeak(app);
+            std::weak_ptr<MainWindow> mainWindowWeak(mainWindow);
+            p.widget->setMakeCurrent(
+                [mainWindowWeak]
+                {
+                    if (auto mainWindow = mainWindowWeak.lock())
+                    {
+                        mainWindow->makeGLCurrent();
+                    }
+                });
+            p.widget->setProgressCallback(
+                [appWeak, mainWindowWeak](const ui::ExportProgress& value)
+                {
+                    if (auto app = appWeak.lock())
+                    {
+                        app->setExportProgress(value);
+                        if (!value.active)
+                        {
+                            const std::string text = value.finished ?
+                                ftk::Format("Exported {0}").arg(value.fileName).str() :
+                                ftk::Format("Export stopped: {0} of {1} frames written").
+                                    arg(value.written).arg(value.total).str();
+                            app->report(text);
+                            if (auto mainWindow = mainWindowWeak.lock())
+                            {
+                                mainWindow->getViewport()->showReport(
+                                    text,
+                                    value.finished ?
+                                        ftk::Color4F(.3F, .85F, .35F) :
+                                        ftk::Color4F(1.F, .6F, .2F));
+                            }
+                        }
+                    }
+                });
+            std::weak_ptr<ui::ExportWidget> widgetWeak(p.widget);
+            app->setExportCancel(
+                [widgetWeak]
+                {
+                    if (auto widget = widgetWeak.lock())
+                    {
+                        widget->cancelExport();
+                    }
+                });
 
             p.playerObserver = ftk::Observer<std::shared_ptr<tl::Player> >::create(
                 app->observePlayer(),

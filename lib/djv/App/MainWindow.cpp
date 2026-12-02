@@ -875,6 +875,11 @@ namespace djv
             }
         }
 
+        void MainWindow::makeGLCurrent()
+        {
+            _makeCurrent();
+        }
+
         void MainWindow::exportMovie(
             bool overwrite,
             const std::function<void(bool)>& callback)

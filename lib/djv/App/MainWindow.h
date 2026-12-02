@@ -116,6 +116,10 @@ namespace djv
                 bool overwrite,
                 const std::function<void(bool)>&);
 
+            //! Make this window's OpenGL context current, for drawing
+            //! outside of its own draws: the background export.
+            DJV_APP_API void makeGLCurrent();
+
             //! Save the window settings.
             DJV_APP_API void saveSettings();
 

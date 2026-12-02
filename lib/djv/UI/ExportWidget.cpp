@@ -27,7 +27,6 @@
 #include <ftk/UI/FormLayout.h>
 #include <ftk/UI/IntEdit.h>
 #include <ftk/UI/Label.h>
-#include <ftk/UI/ProgressDialog.h>
 #include <ftk/UI/RowLayout.h>
 #include <ftk/UI/ScreenshotTag.h>
 #include <ftk/UI/TabBar.h>
@@ -40,7 +39,17 @@
 #include <ftk/Core/Timer.h>
 #include <ftk/Core/Path.h>
 
+#if defined(FTK_SDL3)
+#include <SDL3/SDL.h>
+#endif // FTK_SDL3
+
 #include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <deque>
+#include <mutex>
+#include <thread>
 #include <cctype>
 #include <cmath>
 #include <cstring>
@@ -95,6 +104,21 @@ namespace djv
 
             struct ExportData
             {
+                ~ExportData()
+                {
+                    // Stopped, not waited for: a cancel leaves what was
+                    // written so far.
+                    {
+                        std::unique_lock<std::mutex> lock(mutex);
+                        cancel = true;
+                    }
+                    cv.notify_all();
+                    if (thread.joinable())
+                    {
+                        thread.join();
+                    }
+                }
+
                 models::ExportFileType fileType = models::ExportFileType::Image;
                 OTIO_NS::TimeRange range;
                 int64_t frame = 0;
@@ -126,6 +150,43 @@ namespace djv
                 ftk::ImageType colorBuffer = tl::ui::getViewportColorBufferDefault();
                 std::shared_ptr<ftk::gl::OffscreenBuffer> buffer;
                 std::shared_ptr<tl::IRender> render;
+
+                //! What is exported, taken when it starts: it runs in the
+                //! background, and another file may be opened meanwhile.
+                std::shared_ptr<tl::Timeline> timeline;
+                std::vector<std::shared_ptr<tl::Timeline> > compare;
+                std::vector<int> compareVideoLayers;
+                int videoLayer = 0;
+                OTIO_NS::TimeRange timeRange;
+                tl::CompareTime compareTime = tl::CompareTime::Relative;
+                tl::IOOptions readOptions;
+                double speed = 24.0;
+
+                //! The frames asked for ahead of the one being rendered, so
+                //! the files are read in parallel and the window does not
+                //! wait on them: a frame is rendered once all of its sources
+                //! have arrived.
+                struct Pending
+                {
+                    int64_t frame = 0;
+                    std::vector<tl::VideoRequest> requests;
+                };
+                std::deque<Pending> pending;
+                int64_t requestFrame = 0;
+
+                //! The writer, on a thread of its own at a low priority:
+                //! encoding is most of the work. The rendered images wait
+                //! for it in a short queue, which holds the rendering back
+                //! rather than filling the memory.
+                std::thread thread;
+                std::mutex mutex;
+                std::condition_variable cv;
+                std::deque<std::pair<OTIO_NS::RationalTime, std::shared_ptr<ftk::Image> > > queue;
+                bool rendered = false;
+                bool cancel = false;
+                std::string error;
+                std::atomic<int64_t> written{ 0 };
+                std::atomic<bool> done{ false };
             };
             std::unique_ptr<ExportData> exportData;
 
@@ -144,7 +205,9 @@ namespace djv
             std::shared_ptr<ftk::TabWidget> tabWidget;
             std::shared_ptr<ftk::FormLayout> formLayout;
             std::shared_ptr<ftk::VerticalLayout> layout;
-            std::shared_ptr<ftk::ProgressDialog> progressDialog;
+            std::function<void(const ExportProgress&)> progressCallback;
+            std::function<void()> makeCurrent;
+            int64_t progressReported = -1;
 
             std::shared_ptr<ftk::Observer<models::ExportSettings> > settingsObserver;
             // What the export size is worked out from, so that the size shown
@@ -650,6 +713,17 @@ namespace djv
             FTK_P();
             if (!p.player)
                 return;
+            if (p.exportData)
+            {
+                if (auto context = getContext())
+                {
+                    context->getSystem<ftk::DialogSystem>()->message(
+                        "Export",
+                        "An export is already running: cancel it in the status bar first.",
+                        getWindow());
+                }
+                return;
+            }
             // Ask before writing over anything. The file names are worked out
             // from a base name and the frame numbers, so the same export runs
             // twice write the same files: overwriting is easy to do without
@@ -954,68 +1028,136 @@ namespace djv
                         ftk::gl::getRenderableType(ftk::gl::getTextureType(p.exportData->colorBuffer)),
                         offscreenBufferOptions);
 
-                    // Create the progress dialog.
-                    p.progressDialog = ftk::ProgressDialog::create(
-                        context,
-                        "Export",
-                        "Rendering:");
-                    p.progressDialog->setRange(0.0, p.exportData->range.duration().value() - 1.0);
-                    p.progressDialog->setMessage(ftk::Format("Frame: {0} / {1}").
-                        arg(p.exportData->frame).
-                        arg(p.exportData->range.end_time_inclusive().value()));
-                    p.progressDialog->setCloseCallback(
-                        [this]
+                    // What is read, taken now: the export runs in the
+                    // background and the player may change under it.
+                    p.exportData->timeline = p.player->getTimeline();
+                    p.exportData->compare = p.player->getCompare();
+                    p.exportData->compareVideoLayers = p.player->getCompareVideoLayers();
+                    p.exportData->videoLayer = p.player->getVideoLayer();
+                    p.exportData->timeRange = p.player->getTimeRange();
+                    p.exportData->compareTime = p.player->getCompareTime();
+                    p.exportData->readOptions = p.exportData->timeline->getOptions().ioOptions;
+                    p.exportData->speed = speed;
+                    p.exportData->requestFrame = p.exportData->frame;
+
+                    // The writer's thread.
+                    Private::ExportData* d = p.exportData.get();
+                    d->thread = std::thread(
+                        [d]
                         {
-                            FTK_P();
-                            p.progressTimer->stop();
-                            // Finished only when every frame was written;
-                            // closing early is cancelling, and a failed frame
-                            // closes it too.
-                            const bool finished =
-                                p.exportData &&
-                                !p.exportFailed &&
-                                p.exportData->frame > p.exportData->range.end_time_inclusive().value();
-                            p.exportData.reset();
-                            p.progressDialog.reset();
-                            if (p.doneCallback)
+#if defined(FTK_SDL3)
+                            SDL_SetCurrentThreadPriority(SDL_THREAD_PRIORITY_LOW);
+#endif // FTK_SDL3
+                            try
                             {
-                                p.doneCallback(finished);
+                                while (true)
+                                {
+                                    std::pair<OTIO_NS::RationalTime, std::shared_ptr<ftk::Image> > item;
+                                    {
+                                        std::unique_lock<std::mutex> lock(d->mutex);
+                                        d->cv.wait(
+                                            lock,
+                                            [d]
+                                            {
+                                                return d->cancel || !d->queue.empty() || d->rendered;
+                                            });
+                                        if (d->cancel)
+                                        {
+                                            break;
+                                        }
+                                        if (d->queue.empty())
+                                        {
+                                            // Every frame written.
+                                            lock.unlock();
+                                            d->writer->finish();
+                                            break;
+                                        }
+                                        item = std::move(d->queue.front());
+                                        d->queue.pop_front();
+                                    }
+                                    d->cv.notify_all();
+                                    d->writer->writeVideo(item.first, item.second);
+                                    ++d->written;
+
+                                    // The audio, as far as the video has got.
+                                    if (d->hasAudio)
+                                    {
+                                        const double videoSeconds = OTIO_NS::RationalTime(
+                                            d->written.load(),
+                                            d->speed).rescaled_to(1.0).value();
+                                        while (d->audioSeconds <
+                                            std::min(videoSeconds, d->audioDurationSeconds))
+                                        {
+                                            // One second of audio from the
+                                            // timeline, the layers mixed.
+                                            auto frame = d->timeline->getAudio(
+                                                d->audioStartSeconds + d->audioSeconds).future.get();
+                                            std::vector<std::shared_ptr<tl::Audio> > layers;
+                                            for (const auto& layer : frame.layers)
+                                            {
+                                                if (layer.audio)
+                                                {
+                                                    layers.push_back(layer.audio);
+                                                }
+                                            }
+                                            auto audio = tl::mixAudio(layers, 1.F);
+                                            if (audio && audio->isValid())
+                                            {
+                                                // The last of it trimmed to the
+                                                // range.
+                                                const double remaining =
+                                                    d->audioDurationSeconds - d->audioSeconds;
+                                                if (remaining < 1.0)
+                                                {
+                                                    const size_t sampleCount = std::min(
+                                                        audio->getSampleCount(),
+                                                        static_cast<size_t>(
+                                                            remaining * audio->getInfo().sampleRate + .5));
+                                                    auto tmp = tl::Audio::create(audio->getInfo(), sampleCount);
+                                                    std::memcpy(
+                                                        tmp->getData(),
+                                                        audio->getData(),
+                                                        tmp->getByteCount());
+                                                    audio = tmp;
+                                                }
+                                                const OTIO_NS::TimeRange timeRange(
+                                                    OTIO_NS::RationalTime(
+                                                        d->audioSamples,
+                                                        audio->getInfo().sampleRate),
+                                                    OTIO_NS::RationalTime(
+                                                        audio->getSampleCount(),
+                                                        audio->getInfo().sampleRate));
+                                                d->writer->writeAudio(timeRange, audio);
+                                                d->audioSamples += audio->getSampleCount();
+                                            }
+                                            d->audioSeconds += 1.0;
+                                        }
+                                    }
+                                }
                             }
+                            catch (const std::exception& e)
+                            {
+                                std::unique_lock<std::mutex> lock(d->mutex);
+                                d->error = e.what();
+                            }
+                            d->done = true;
                         });
-                    p.progressDialog->open(getWindow());
+
+                    // Rendered from the window's loop, a little at a time,
+                    // in the background: the window goes on as before, and
+                    // the status bar says where it has got to.
+                    p.progressReported = -1;
+                    _progress(true, false);
                     p.progressTimer->start(
                         std::chrono::microseconds(500),
                         [this]
                         {
-                            FTK_P();
-                            if (_exportFrame())
-                            {
-                                const int64_t start = p.exportData->range.start_time().value();
-                                p.progressDialog->setValue(p.exportData->frame - start);
-                                const int64_t end = p.exportData->range.end_time_inclusive().value();
-                                if (p.exportData->frame <= end)
-                                {
-                                    p.progressDialog->setMessage(ftk::Format("Frame: {0} / {1}").
-                                        arg(p.exportData->frame - start).
-                                        arg(static_cast<int64_t>(p.exportData->range.duration().value())));
-                                }
-                                else
-                                {
-                                    p.progressDialog->close();
-                                }
-                            }
-                            else if (p.progressDialog)
-                            {
-                                p.progressDialog->close();
-                            }
+                            _exportTick();
                         });
                 }
                 catch (const std::exception& e)
                 {
-                    if (p.progressDialog)
-                    {
-                        p.progressDialog->close();
-                    }
+                    p.progressTimer->stop();
                     // Nothing is left running: an export that failed to
                     // start would otherwise read as one in progress.
                     p.exportData.reset();
@@ -1032,164 +1174,226 @@ namespace djv
             }
         }
 
-        bool ExportWidget::_exportFrame()
+        void ExportWidget::setProgressCallback(
+            const std::function<void(const ExportProgress&)>& value)
+        {
+            _p->progressCallback = value;
+        }
+
+        void ExportWidget::setMakeCurrent(const std::function<void()>& value)
+        {
+            _p->makeCurrent = value;
+        }
+
+        void ExportWidget::cancelExport()
         {
             FTK_P();
-            bool out = false;
-            try
+            if (!p.exportData)
+                return;
+            if (auto context = getContext())
             {
-                // Get the video for the A file and each of the files it is
-                // being compared with. The requests are all made before any
-                // of them is waited on so that the sources are read in
-                // parallel.
-                const OTIO_NS::RationalTime t(p.exportData->frame, p.exportData->range.duration().rate());
-                auto ioOptions = p.player->getTimeline()->getOptions().ioOptions;
-                ioOptions["Layer"] = ftk::Format("{0}").arg(p.player->getVideoLayer());
-                std::vector<tl::VideoRequest> requests;
-                requests.push_back(p.player->getTimeline()->getVideo(t, ioOptions));
-                const auto& compare = p.player->getCompare();
-                const auto& compareVideoLayers = p.player->getCompareVideoLayers();
-                for (size_t i = 0; i < compare.size(); ++i)
-                {
-                    // The same time mapping the player uses, so that the
-                    // frame exported for each source is the frame that was
-                    // on screen.
-                    const OTIO_NS::RationalTime compareTime = tl::getCompareTime(
-                        t,
-                        p.player->getTimeRange(),
-                        compare[i]->getTimeRange(),
-                        p.player->getCompareTime());
-                    ioOptions["Layer"] = ftk::Format("{0}").arg(
-                        i < compareVideoLayers.size() ?
-                        compareVideoLayers[i] :
-                        p.player->getVideoLayer());
-                    requests.push_back(compare[i]->getVideo(compareTime, ioOptions));
-                }
-                std::vector<tl::VideoFrame> videoFrame;
-                for (auto& request : requests)
-                {
-                    videoFrame.push_back(request.future.get());
-                }
-
-                // Render the video.
-                ftk::gl::OffscreenBufferBinding binding(p.exportData->buffer);
-                p.exportData->render->begin(p.exportData->info.size);
-                p.exportData->render->setOCIOOptions(p.exportData->ocioOptions);
-                p.exportData->render->setLUTOptions(p.exportData->lutOptions);
-                p.exportData->render->drawVideo(
-                    videoFrame,
-                    p.exportData->boxes,
-                    p.exportData->imageOptions,
-                    p.exportData->displayOptions,
-                    p.exportData->compareOptions,
-                    p.exportData->colorBuffer);
-                p.exportData->render->end();
-
-                // Write the output image.
-                auto image = p.exportData->buffer->read(p.exportData->info);
-
-                // The sequence writers name each file from the time it is
-                // written at, so those keep the frame numbers of the timeline
-                // -- which is what the file name shown in the tool promises.
-                // A movie has no frame numbers in its name and the time
-                // becomes the presentation timestamp, so it starts at zero.
-                const int64_t start = p.exportData->range.start_time().value();
-                const double speed = p.player->getSpeed();
-                const OTIO_NS::RationalTime t2(
-                    models::ExportFileType::Movie == p.exportData->fileType ?
-                        p.exportData->frame - start :
-                        p.exportData->frame,
-                    speed);
-                p.exportData->writer->writeVideo(t2, image);
-
-                ++p.exportData->frame;
-
-                // Write the audio.
-                _exportAudio();
-
-                // Finish writing after the last frame.
-                if (p.exportData->frame > p.exportData->range.end_time_inclusive().value())
-                {
-                    p.exportData->writer->finish();
-                }
-
-                out = true;
+                context->log(
+                    "djv::ui::ExportWidget",
+                    ftk::Format("Export cancelled: \"{0}\"").arg(p.exportData->path.get()));
             }
-            catch (const std::exception& e)
+            _exportEnd(false, std::string());
+        }
+
+        void ExportWidget::_progress(bool active, bool finished)
+        {
+            FTK_P();
+            if (!p.progressCallback || !p.exportData)
+                return;
+            ExportProgress progress;
+            progress.active = active;
+            progress.finished = finished;
+            progress.written = p.exportData->written.load();
+            progress.total = static_cast<int64_t>(p.exportData->range.duration().value());
+            progress.fileName = p.exportData->path.getFileName();
+            if (active && progress.written == p.progressReported)
+                return;
+            p.progressReported = progress.written;
+            p.progressCallback(progress);
+        }
+
+        void ExportWidget::_exportEnd(bool finished, const std::string& error)
+        {
+            FTK_P();
+            p.progressTimer->stop();
+            if (!error.empty())
             {
-                _error(e.what());
-                if (p.progressDialog)
-                {
-                    p.progressDialog->close();
-                }
+                _error(error);
                 if (auto context = getContext())
                 {
                     context->getSystem<ftk::DialogSystem>()->message(
                         "ERROR",
-                        ftk::Format("Error: {0}").arg(e.what()),
+                        ftk::Format("Error: {0}").arg(error),
                         getWindow());
                 }
             }
-            return out;
+            _progress(false, finished);
+            // Stops and waits for the writer's thread.
+            p.exportData.reset();
+            if (p.doneCallback)
+            {
+                p.doneCallback(finished);
+            }
         }
 
-        void ExportWidget::_exportAudio()
+        void ExportWidget::_exportTick()
         {
             FTK_P();
-            if (!p.exportData->hasAudio)
-                return;
-
-            const int64_t start = p.exportData->range.start_time().value();
-            const double speed = p.player->getSpeed();
-            const double videoSeconds = OTIO_NS::RationalTime(
-                p.exportData->frame - start,
-                speed).rescaled_to(1.0).value();
-            while (p.exportData->audioSeconds <
-                std::min(videoSeconds, p.exportData->audioDurationSeconds))
+            if (!p.exportData)
             {
-                // Get one second of audio from the timeline and mix the
-                // layers together.
-                auto frame = p.player->getTimeline()->getAudio(
-                    p.exportData->audioStartSeconds + p.exportData->audioSeconds).future.get();
-                std::vector<std::shared_ptr<tl::Audio> > layers;
-                for (const auto& layer : frame.layers)
-                {
-                    if (layer.audio)
-                    {
-                        layers.push_back(layer.audio);
-                    }
-                }
-                auto audio = tl::mixAudio(layers, 1.F);
-                if (audio && audio->isValid())
-                {
-                    // Trim the final chunk to the in/out range.
-                    const double remaining =
-                        p.exportData->audioDurationSeconds - p.exportData->audioSeconds;
-                    if (remaining < 1.0)
-                    {
-                        const size_t sampleCount = std::min(
-                            audio->getSampleCount(),
-                            static_cast<size_t>(
-                                remaining * audio->getInfo().sampleRate + .5));
-                        auto tmp = tl::Audio::create(audio->getInfo(), sampleCount);
-                        std::memcpy(
-                            tmp->getData(),
-                            audio->getData(),
-                            tmp->getByteCount());
-                        audio = tmp;
-                    }
-                    const OTIO_NS::TimeRange timeRange(
-                        OTIO_NS::RationalTime(
-                            p.exportData->audioSamples,
-                            audio->getInfo().sampleRate),
-                        OTIO_NS::RationalTime(
-                            audio->getSampleCount(),
-                            audio->getInfo().sampleRate));
-                    p.exportData->writer->writeAudio(timeRange, audio);
-                    p.exportData->audioSamples += audio->getSampleCount();
-                }
-                p.exportData->audioSeconds += 1.0;
+                p.progressTimer->stop();
+                return;
             }
+            Private::ExportData& d = *p.exportData;
+
+            // The writer is done, or failed.
+            {
+                std::string error;
+                {
+                    std::unique_lock<std::mutex> lock(d.mutex);
+                    error = d.error;
+                }
+                if (!error.empty())
+                {
+                    _exportEnd(false, error);
+                    return;
+                }
+            }
+            if (d.done)
+            {
+                _exportEnd(true, std::string());
+                return;
+            }
+
+            try
+            {
+                const int64_t end = d.range.end_time_inclusive().value();
+                const double rate = d.range.duration().rate();
+
+                // Ask for the frames ahead, the A file's and each it is
+                // compared with, with the time mapping the player uses so
+                // each is the frame that was on screen.
+                while (d.pending.size() < 6 && d.requestFrame <= end)
+                {
+                    const OTIO_NS::RationalTime t(d.requestFrame, rate);
+                    auto ioOptions = d.readOptions;
+                    ioOptions["Layer"] = ftk::Format("{0}").arg(d.videoLayer);
+                    Private::ExportData::Pending pending;
+                    pending.frame = d.requestFrame;
+                    pending.requests.push_back(d.timeline->getVideo(t, ioOptions));
+                    for (size_t i = 0; i < d.compare.size(); ++i)
+                    {
+                        const OTIO_NS::RationalTime compareTime = tl::getCompareTime(
+                            t,
+                            d.timeRange,
+                            d.compare[i]->getTimeRange(),
+                            d.compareTime);
+                        ioOptions["Layer"] = ftk::Format("{0}").arg(
+                            i < d.compareVideoLayers.size() ?
+                            d.compareVideoLayers[i] :
+                            d.videoLayer);
+                        pending.requests.push_back(d.compare[i]->getVideo(compareTime, ioOptions));
+                    }
+                    d.pending.push_back(std::move(pending));
+                    ++d.requestFrame;
+                }
+
+                // Render what has arrived, for a few milliseconds at most,
+                // so the window keeps its pace.
+                const auto tickStart = std::chrono::steady_clock::now();
+                bool current = false;
+                while (!d.pending.empty() &&
+                    std::chrono::steady_clock::now() - tickStart < std::chrono::milliseconds(8))
+                {
+                    auto& pending = d.pending.front();
+                    bool ready = true;
+                    for (auto& request : pending.requests)
+                    {
+                        if (request.future.valid() &&
+                            request.future.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
+                        {
+                            ready = false;
+                            break;
+                        }
+                    }
+                    if (!ready)
+                        break;
+                    {
+                        std::unique_lock<std::mutex> lock(d.mutex);
+                        if (d.queue.size() >= 3)
+                            break;
+                    }
+
+                    std::vector<tl::VideoFrame> videoFrame;
+                    for (auto& request : pending.requests)
+                    {
+                        videoFrame.push_back(request.future.get());
+                    }
+
+                    if (!current)
+                    {
+                        if (p.makeCurrent)
+                        {
+                            p.makeCurrent();
+                        }
+                        current = true;
+                    }
+                    std::shared_ptr<ftk::Image> image;
+                    {
+                        ftk::gl::OffscreenBufferBinding binding(d.buffer);
+                        d.render->begin(d.info.size);
+                        d.render->setOCIOOptions(d.ocioOptions);
+                        d.render->setLUTOptions(d.lutOptions);
+                        d.render->drawVideo(
+                            videoFrame,
+                            d.boxes,
+                            d.imageOptions,
+                            d.displayOptions,
+                            d.compareOptions,
+                            d.colorBuffer);
+                        d.render->end();
+                        image = d.buffer->read(d.info);
+                    }
+
+                    // The sequence writers name each file from the time it
+                    // is written at, so those keep the frame numbers of the
+                    // timeline -- which is what the file name shown in the
+                    // tool promises. A movie has no frame numbers in its
+                    // name and the time becomes the presentation timestamp,
+                    // so it starts at zero.
+                    const int64_t start = d.range.start_time().value();
+                    const OTIO_NS::RationalTime t2(
+                        models::ExportFileType::Movie == d.fileType ?
+                            pending.frame - start :
+                            pending.frame,
+                        d.speed);
+                    {
+                        std::unique_lock<std::mutex> lock(d.mutex);
+                        d.queue.push_back(std::make_pair(t2, image));
+                    }
+                    d.cv.notify_all();
+                    d.pending.pop_front();
+                    d.frame = pending.frame + 1;
+                    if (d.frame > end)
+                    {
+                        {
+                            std::unique_lock<std::mutex> lock(d.mutex);
+                            d.rendered = true;
+                        }
+                        d.cv.notify_all();
+                    }
+                }
+            }
+            catch (const std::exception& e)
+            {
+                _exportEnd(false, e.what());
+                return;
+            }
+            _progress(true, false);
         }
     }
 }

@@ -50,6 +50,7 @@ namespace djv
     namespace ui
     {
         class StatusIndicator;
+        struct ExportProgress;
     }
 
     //! DJV Application
@@ -315,6 +316,17 @@ namespace djv
 
             //! Observe the reports.
             DJV_APP_API std::shared_ptr<ftk::IObservable<std::string> > observeReport() const;
+
+            //! Observe where the export running in the background has got
+            //! to, for the status bar.
+            DJV_APP_API std::shared_ptr<ftk::IObservable<ui::ExportProgress> > observeExportProgress() const;
+
+            //! Set where the export has got to; see the export tool.
+            DJV_APP_API void setExportProgress(const ui::ExportProgress&);
+
+            //! Set what cancels the export, and cancel it.
+            DJV_APP_API void setExportCancel(const std::function<void()>&);
+            DJV_APP_API void cancelExport();
 
             //! Get where each part of the sequence shown that was rendered
             //! again has got to: the end of the last frame written of each,

@@ -6,6 +6,7 @@
 #include <djv/App/App.h>
 #include <djv/Models/FilesModel.h>
 #include <djv/App/SystemMemory.h>
+#include <djv/UI/ExportWidget.h>
 #include <djv/Models/SettingsModel.h>
 #include <djv/Models/ToolsModel.h>
 
@@ -99,6 +100,131 @@ namespace djv
             };
         }
 
+        namespace
+        {
+            //! An export running in the background: what is written, a thin
+            //! bar in the accent color that fills as it goes, and a cross
+            //! that cancels it, as Blender's status bar has for a render.
+            class ExportBar : public ftk::IWidget
+            {
+            protected:
+                void _init(const std::shared_ptr<ftk::Context>& context)
+                {
+                    IWidget::_init(context, "djv::app::ExportBar", nullptr);
+                }
+
+            public:
+                static std::shared_ptr<ExportBar> create(const std::shared_ptr<ftk::Context>& context)
+                {
+                    auto out = std::shared_ptr<ExportBar>(new ExportBar);
+                    out->_init(context);
+                    return out;
+                }
+
+                void setProgress(const ui::ExportProgress& value)
+                {
+                    const std::string text = ftk::Format("Exporting {0}  {1} / {2}").
+                        arg(ftk::elide(value.fileName, 32)).
+                        arg(value.written).
+                        arg(value.total).str();
+                    const float fraction = value.total > 0 ?
+                        std::clamp(static_cast<float>(value.written) / value.total, 0.F, 1.F) :
+                        0.F;
+                    if (text != _text)
+                    {
+                        _text = text;
+                        setSizeUpdate();
+                    }
+                    _fraction = fraction;
+                    setDrawUpdate();
+                }
+
+                //! The cross that cancels, in the status bar's coordinates.
+                ftk::Box2I getCancelBox() const
+                {
+                    const ftk::Box2I& g = getGeometry();
+                    return ftk::Box2I(g.max.x + 1 - _cancel, g.min.y, _cancel, g.h());
+                }
+
+                ftk::Size2I getSizeHint() const override { return _sizeHint; }
+
+                void sizeHintEvent(const ftk::SizeHintEvent& event) override
+                {
+                    IWidget::sizeHintEvent(event);
+                    const float s = event.displayScale;
+                    _margin = event.style->getSizeRole(ftk::SizeRole::MarginSmall, s);
+                    _marginY = event.style->getSizeRole(ftk::SizeRole::MarginInside, s);
+                    _fontInfo = event.style->getFont(ftk::FontType::Regular, s);
+                    _fontMetrics = event.fontSystem->getMetrics(_fontInfo);
+                    _textW = event.fontSystem->getSize(_text, _fontInfo).w;
+                    _bar = static_cast<int>(120 * s);
+                    _cancel = _fontMetrics.lineHeight + _marginY * 2;
+                    _sizeHint = ftk::Size2I(
+                        _margin + _textW + _margin * 2 + _bar + _margin + _cancel,
+                        _fontMetrics.lineHeight + _marginY * 2);
+                    _scale = s;
+                }
+
+                void drawEvent(const ftk::Box2I& drawRect, const ftk::DrawEvent& event) override
+                {
+                    IWidget::drawEvent(drawRect, event);
+                    const ftk::Box2I& g = getGeometry();
+                    const ftk::Color4F text = event.style->getColorRole(ftk::ColorRole::Text);
+                    event.render->drawText(
+                        event.fontSystem->getGlyphs(_text, _fontInfo),
+                        _fontMetrics,
+                        ftk::V2I(
+                            g.min.x + _margin,
+                            g.min.y + g.h() / 2 - _fontMetrics.lineHeight / 2),
+                        text);
+
+                    // The bar, thin and centered on the line.
+                    const int barH = std::max(3, static_cast<int>(5 * _scale));
+                    const ftk::Box2I bar(
+                        g.min.x + _margin + _textW + _margin * 2,
+                        g.min.y + g.h() / 2 - barH / 2,
+                        _bar,
+                        barH);
+                    event.render->drawRect(bar, event.style->getColorRole(ftk::ColorRole::Base));
+                    const int fill = static_cast<int>(bar.w() * _fraction);
+                    if (fill > 0)
+                    {
+                        event.render->drawRect(
+                            ftk::Box2I(bar.min.x, bar.min.y, fill, bar.h()),
+                            event.style->getColorRole(ftk::ColorRole::Checked));
+                    }
+
+                    // The cross.
+                    const ftk::Box2I c = getCancelBox();
+                    const float r = _fontMetrics.lineHeight * .22F;
+                    const float cx = c.min.x + c.w() / 2.F;
+                    const float cy = c.min.y + c.h() / 2.F;
+                    ftk::LineOptions options;
+                    options.width = std::max(1.F, 1.5F * _scale);
+                    event.render->drawLines(
+                        {
+                            { ftk::V2F(cx - r, cy - r), ftk::V2F(cx + r, cy + r) },
+                            { ftk::V2F(cx - r, cy + r), ftk::V2F(cx + r, cy - r) }
+                        },
+                        text,
+                        options);
+                }
+
+            private:
+                std::string _text;
+                float _fraction = 0.F;
+                int _margin = 0;
+                int _marginY = 0;
+                int _textW = 0;
+                int _bar = 0;
+                int _cancel = 0;
+                float _scale = 1.F;
+                ftk::FontInfo _fontInfo;
+                ftk::FontMetrics _fontMetrics;
+                ftk::Size2I _sizeHint;
+            };
+        }
+
         struct StatusBar::Private
         {
             std::weak_ptr<App> app;
@@ -107,6 +233,8 @@ namespace djv
             std::shared_ptr<ftk::Label> infoLabel;
             std::shared_ptr<ColorLabel> lowMemoryLabel;
             std::shared_ptr<ftk::Label> memoryLabel;
+            std::shared_ptr<ExportBar> exportBar;
+            std::shared_ptr<ftk::Observer<ui::ExportProgress> > exportProgressObserver;
             std::string message;
             std::string hint;
             std::shared_ptr<ftk::HorizontalLayout> layout;
@@ -172,9 +300,13 @@ namespace djv
                 "Click to keep the memory low: the cache at a fifth of its size\n"
                 "in the settings, until clicked again.");
 
+            p.exportBar = ExportBar::create(context);
+            p.exportBar->setVisible(false);
+
             p.layout = ftk::HorizontalLayout::create(context, shared_from_this());
             p.layout->setSpacingRole(ftk::SizeRole::SpacingTool);
             p.messagesLabel->setParent(p.layout);
+            p.exportBar->setParent(p.layout);
             p.infoLabel->setParent(p.layout);
             p.lowMemoryLabel->setParent(p.layout);
             p.memoryLabel->setParent(p.layout);
@@ -223,6 +355,18 @@ namespace djv
                 [this](bool)
                 {
                     _memoryUpdate();
+                });
+
+            p.exportProgressObserver = ftk::Observer<ui::ExportProgress>::create(
+                app->observeExportProgress(),
+                [this](const ui::ExportProgress& value)
+                {
+                    FTK_P();
+                    p.exportBar->setProgress(value);
+                    p.exportBar->setVisible(value.active);
+                    p.exportBar->setTooltip(value.active ?
+                        "An export running in the background.\n\nClick the cross to cancel it." :
+                        std::string());
                 });
 
             // A report shows where the messages do, for as long.
@@ -431,6 +575,13 @@ namespace djv
                     app->setLowMemory(!app->isLowMemory());
                 }
             }
+            else if ("Export" == tool)
+            {
+                if (auto app = p.app.lock())
+                {
+                    app->cancelExport();
+                }
+            }
             else if (!tool.empty())
             {
                 if (auto app = p.app.lock())
@@ -505,7 +656,7 @@ namespace djv
         std::string StatusBar::_getTool(const ftk::V2I& pos) const
         {
             std::string out;
-            for (const std::string& tool : { "Messages", "Information", "Memory" })
+            for (const std::string& tool : { "Export", "Messages", "Information", "Memory" })
             {
                 const ftk::Box2I box = _getToolBox(tool);
                 if (box.isValid() && ftk::contains(box, pos))
@@ -523,6 +674,14 @@ namespace djv
             // and an empty stretch of it is not something to click.
             FTK_P();
             ftk::Box2I out;
+            if ("Export" == tool)
+            {
+                if (p.exportBar->isVisible(false))
+                {
+                    out = p.exportBar->getCancelBox();
+                }
+                return out;
+            }
             const auto& label =
                 "Messages" == tool ? p.messagesLabel :
                 "Memory" == tool ? p.memoryLabel :

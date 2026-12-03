@@ -1,0 +1,34 @@
+Windows Registry Editor Version 5.00
+
+; Makes the DJV built in C:\DJV_Benn the app for .exr files, for this
+; Windows user only. Double-click to add; unregister-djv-exr.reg takes it
+; out again. A rebuild changes nothing here: the exe stays where it is.
+
+; DJV's DLLs (FFmpeg, LibRaw...) are copied beside djv.exe by the build
+; scripts, which is where Windows looks for them when a file is opened.
+
+; DJV as an application Windows can offer in "Open with".
+[HKEY_CURRENT_USER\Software\Classes\Applications\djv.exe]
+"FriendlyAppName"="DJV (Benn's build)"
+
+[HKEY_CURRENT_USER\Software\Classes\Applications\djv.exe\shell\open\command]
+@="\"C:\\DJV_Benn\\build-Release\\bin\\djv\\Release\\djv.exe\" \"%1\""
+
+[HKEY_CURRENT_USER\Software\Classes\Applications\djv.exe\SupportedTypes]
+".exr"=""
+
+; A file type of its own, offered for .exr.
+[HKEY_CURRENT_USER\Software\Classes\DJV.Benn.exr]
+@="OpenEXR image"
+
+[HKEY_CURRENT_USER\Software\Classes\DJV.Benn.exr\DefaultIcon]
+@="C:\\DJV_Benn\\build-Release\\bin\\djv\\Release\\djv.exe,0"
+
+[HKEY_CURRENT_USER\Software\Classes\DJV.Benn.exr\shell\open]
+"FriendlyAppName"="DJV (Benn's build)"
+
+[HKEY_CURRENT_USER\Software\Classes\DJV.Benn.exr\shell\open\command]
+@="\"C:\\DJV_Benn\\build-Release\\bin\\djv\\Release\\djv.exe\" \"%1\""
+
+[HKEY_CURRENT_USER\Software\Classes\.exr\OpenWithProgids]
+"DJV.Benn.exr"=""

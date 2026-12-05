@@ -797,7 +797,19 @@ namespace djv
                     {
                         player->setCompareTime(value);
                     }
+                    // By timecode or from the starts, the files line up
+                    // differently, and the range played with them.
+                    _playRangeUpdate();
                 });
+            // A comparison turned on or off: the range played takes in the
+            // other files, or goes back to the current one's.
+            p.playRangeObserver = ftk::Observer<tl::CompareOptions>::create(
+                p.filesModel->observeCompareOptions(),
+                [this](const tl::CompareOptions&)
+                {
+                    _playRangeUpdate();
+                },
+                ftk::ObserverAction::Suppress);
 
             p.audioDeviceObserver = ftk::Observer<tl::AudioDeviceID>::create(
                 p.audioModel->observeDevice(),

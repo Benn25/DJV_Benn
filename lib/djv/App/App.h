@@ -413,6 +413,16 @@ namespace djv
             void _closeFailed();
             void _filesUpdate(const std::vector<std::shared_ptr<models::FilesModelItem> >&);
             void _activeUpdate(const std::vector<std::shared_ptr<models::FilesModelItem> >&);
+
+            //! The range played: the current file's, and in a comparison
+            //! the frames of the files compared with it as well, where they
+            //! run on past it or start before it.
+            OTIO_NS::TimeRange _getPlayRange(
+                const std::shared_ptr<tl::Timeline>&,
+                const std::vector<std::shared_ptr<tl::Timeline> >&) const;
+
+            //! A new player when the range played has changed.
+            void _playRangeUpdate();
             std::filesystem::path _layerStacksDir() const;
             std::optional<models::Layer> _makeLayer(
                 const ftk::Path&,

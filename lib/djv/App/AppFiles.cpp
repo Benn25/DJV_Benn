@@ -54,6 +54,25 @@ namespace djv
 {
     namespace app
     {
+        namespace
+        {
+            //! The in/out range a player was set to, kept when it loses
+            //! focus or is made again: only when it was narrowed. The whole
+            //! range is no mark of the user's; kept, it stayed where the
+            //! range ended, while a sequence grew or a comparison took in
+            //! more frames, and read as an in/out range set by itself.
+            std::optional<OTIO_NS::TimeRange> getInOutMarks(const std::shared_ptr<tl::Player>& player)
+            {
+                std::optional<OTIO_NS::TimeRange> out;
+                const OTIO_NS::TimeRange inOutRange = player->getInOutRange();
+                if (!tl::compareExact(inOutRange, player->getTimeRange()))
+                {
+                    out = inOutRange;
+                }
+                return out;
+            }
+        }
+
         void App::openDialog()
         {
             FTK_P();
@@ -145,7 +164,7 @@ namespace djv
                 {
                     p.activeFiles.front()->speed = player->getSpeed();
                     p.activeFiles.front()->currentTime = player->getCurrentTime();
-                    p.activeFiles.front()->inOutRange = player->getInOutRange();
+                    p.activeFiles.front()->inOutRange = getInOutMarks(player);
                 }
             }
 
@@ -505,34 +524,41 @@ namespace djv
             // again, and a frame read as a render wrote it is caught then
             // rather than when playback stops.
             _frameTimesCheck(player);
-            // A sequence whose frames were found rather than stated, and
+            // Sequences whose frames were found rather than stated, the
+            // current file's and in a comparison those compared with it, and
             // only while stopped: a reload in the middle of playback would
             // interrupt it, and one stopped catches up at the next check.
-            if (a->framesStated ||
-                tl::Playback::Stop != player->getPlayback())
-            {
-                return;
-            }
-            const ftk::Path& path = player->getPath();
-            if (!path.isSeq())
+            if (tl::Playback::Stop != player->getPlayback())
             {
                 return;
             }
             ftk::PathOptions pathOptions;
             pathOptions.seqMaxDigits = imageSeq.maxDigits;
-            const auto seq = ftk::findSeq(path, pathOptions);
-            if (seq.empty())
+
+            // Whether a sequence has changed on disk: grown, as a render
+            // writes it -- it starts where it did, and every frame it had is
+            // still there, so what was read of it is still good -- or
+            // otherwise. The new frames are reported.
+            struct Change
             {
-                return;
-            }
-            ftk::Path found = path;
-            found.setSeq(seq);
-            if (found.getFrames() != path.getFrames() ||
-                found.getSeqSize() != path.getSeqSize())
+                bool changed = false;
+                bool grown = false;
+                std::vector<int64_t> added;
+            };
+            const auto check = [this, &pathOptions](const ftk::Path& path)
             {
-                // Grown, as a render writes it: it starts where it did, and
-                // every frame it had is still there. Then what was read of
-                // it is still good, and only the new frames are read.
+                Change out;
+                if (!path.isSeq())
+                    return out;
+                const auto seq = ftk::findSeq(path, pathOptions);
+                if (seq.empty())
+                    return out;
+                ftk::Path found = path;
+                found.setSeq(seq);
+                if (found.getFrames() == path.getFrames() &&
+                    found.getSeqSize() == path.getSeqSize())
+                    return out;
+                out.changed = true;
                 const auto& framesBefore = path.getSeq();
                 const auto& framesAfter = found.getSeq();
                 bool grown =
@@ -556,9 +582,9 @@ namespace djv
                         grown = in;
                     }
                 }
+                out.grown = grown;
                 if (grown)
                 {
-                    std::vector<int64_t> added;
                     for (const auto& j : framesAfter)
                     {
                         for (int64_t frame = j.range.min(); frame <= j.range.max(); frame += std::max(1, j.inc))
@@ -574,21 +600,73 @@ namespace djv
                             }
                             if (!before)
                             {
-                                added.push_back(frame);
+                                out.added.push_back(frame);
                             }
                         }
                     }
-                    if (!added.empty())
+                    if (!out.added.empty())
                     {
-                        const std::string text = framesReport("New", added, path.getPad());
+                        const std::string text = framesReport("New", out.added, path.getPad());
                         report(text);
-                        if (auto mainWindow = p.mainWindow)
+                        if (auto mainWindow = _p->mainWindow)
                         {
                             mainWindow->getViewport()->showReport(text, newFramesColor);
                         }
                     }
                 }
+                return out;
+            };
+
+            bool changed = false;
+            bool grown = true;
+            // The times of the new frames of the files compared with it:
+            // what was read there showed nothing of them, and is read again.
+            std::vector<OTIO_NS::RationalTime> stale;
+            if (!a->framesStated)
+            {
+                const Change change = check(player->getPath());
+                changed |= change.changed;
+                grown &= !change.changed || change.grown;
+            }
+            if (tl::Compare::None != p.filesModel->getCompareOptions().compare)
+            {
+                const OTIO_NS::TimeRange timeRange = player->getTimeline()->getTimeRange();
+                const double rate = timeRange.duration().rate();
+                const bool timecode = tl::CompareTime::Absolute == p.filesModel->getCompareTime();
+                for (size_t i = 1; i < p.activeFiles.size(); ++i)
+                {
+                    const auto& item = p.activeFiles[i];
+                    if (!item || item->framesStated || item == a)
+                        continue;
+                    const Change change = check(item->path);
+                    changed |= change.changed;
+                    grown &= !change.changed || change.grown;
+                    if (change.grown && item->timeRange.has_value())
+                    {
+                        // A sequence's times are its frame numbers.
+                        const OTIO_NS::TimeRange& otherRange = item->timeRange.value();
+                        for (const int64_t frame : change.added)
+                        {
+                            const OTIO_NS::RationalTime t(
+                                static_cast<double>(frame),
+                                otherRange.duration().rate());
+                            stale.push_back(timecode ?
+                                t.rescaled_to(rate).floor() :
+                                timeRange.start_time() + (t - otherRange.start_time()).rescaled_to(rate).floor());
+                        }
+                    }
+                }
+            }
+            if (changed)
+            {
                 _reload(false, grown);
+                if (!stale.empty())
+                {
+                    if (auto newPlayer = p.player->get())
+                    {
+                        newPlayer->removeVideoCache(stale);
+                    }
+                }
             }
         }
 
@@ -638,12 +716,16 @@ namespace djv
             // The sequences watched, and where each one's frames are on the
             // player's timeline: the sequence shown, or each layer of a stack
             // that is one, placed by its frame numbers and its offset.
-            const OTIO_NS::TimeRange& timeRange = player->getTimeRange();
+            // The current file's own range: the range played can be wider
+            // in a comparison.
+            const OTIO_NS::TimeRange timeRange = player->getTimeline()->getTimeRange();
             const double rate = timeRange.duration().rate();
             struct Seq
             {
                 ftk::Path path;
                 std::function<std::optional<OTIO_NS::RationalTime>(int64_t)> toTime;
+                //! Whether its holes are shown: those of the current file.
+                bool holes = true;
             };
             std::map<std::string, Seq> seqs;
             const auto seqKey = [](const ftk::Path& path)
@@ -683,6 +765,38 @@ namespace djv
                             start,
                             OTIO_NS::RationalTime(static_cast<double>(frame), rate));
                     } };
+            }
+            // The files compared with it, in a comparison: frames of theirs
+            // written over are read again too, at the times they are shown.
+            if (tl::Compare::None != p.filesModel->getCompareOptions().compare)
+            {
+                const OTIO_NS::RationalTime start = timeRange.start_time();
+                const bool timecode = tl::CompareTime::Absolute == p.filesModel->getCompareTime();
+                for (const auto& other : player->getCompare())
+                {
+                    if (!other->getPath().isSeq() ||
+                        seqs.count(seqKey(other->getPath())))
+                        continue;
+                    const OTIO_NS::TimeRange otherRange = other->getTimeRange();
+                    seqs[seqKey(other->getPath())] = Seq{
+                        other->getPath(),
+                        [other, otherRange, start, rate, timecode](int64_t frame)
+                        {
+                            std::optional<OTIO_NS::RationalTime> out = other->getTimelineTime(
+                                otherRange.start_time(),
+                                OTIO_NS::RationalTime(
+                                    static_cast<double>(frame),
+                                    otherRange.duration().rate()));
+                            if (out.has_value())
+                            {
+                                out = timecode ?
+                                    out->rescaled_to(rate).floor() :
+                                    start + (out.value() - otherRange.start_time()).rescaled_to(rate).floor();
+                            }
+                            return out;
+                        },
+                        false };
+                }
             }
             std::string key;
             for (const auto& i : seqs)
@@ -906,7 +1020,7 @@ namespace djv
                 for (const auto& seqTimes : times)
                 {
                     const auto seq = seqs.find(seqTimes.first);
-                    if (seq == seqs.end() || seqTimes.second.size() < 2)
+                    if (seq == seqs.end() || !seq->second.holes || seqTimes.second.size() < 2)
                         continue;
                     int64_t prev = seqTimes.second.begin()->first;
                     for (auto i = std::next(seqTimes.second.begin()); i != seqTimes.second.end(); ++i)
@@ -1071,7 +1185,7 @@ namespace djv
                     else
                     {
                         activeFiles.front()->currentTime = player->getCurrentTime();
-                        activeFiles.front()->inOutRange = player->getInOutRange();
+                        activeFiles.front()->inOutRange = getInOutMarks(player);
                     }
                 }
             }
@@ -1594,6 +1708,55 @@ namespace djv
             p.filesModel->refresh();
         }
 
+        OTIO_NS::TimeRange App::_getPlayRange(
+            const std::shared_ptr<tl::Timeline>& timeline,
+            const std::vector<std::shared_ptr<tl::Timeline> >& compare) const
+        {
+            FTK_P();
+            const OTIO_NS::TimeRange range = timeline->getTimeRange();
+            if (compare.empty() ||
+                tl::Compare::None == p.filesModel->getCompareOptions().compare)
+            {
+                return range;
+            }
+            // In the current file's rate. By timecode, each file where its
+            // times fall; from the starts, each from the current file's.
+            const double rate = range.duration().rate();
+            const bool timecode = tl::CompareTime::Absolute == p.filesModel->getCompareTime();
+            OTIO_NS::RationalTime start = range.start_time();
+            OTIO_NS::RationalTime end = range.end_time_exclusive();
+            for (const auto& i : compare)
+            {
+                const OTIO_NS::TimeRange other = i->getTimeRange();
+                const OTIO_NS::RationalTime otherStart = timecode ?
+                    other.start_time().rescaled_to(rate).floor() :
+                    range.start_time();
+                const OTIO_NS::RationalTime otherEnd = timecode ?
+                    other.end_time_exclusive().rescaled_to(rate).ceil() :
+                    range.start_time() + other.duration().rescaled_to(rate).ceil();
+                start = std::min(start, otherStart);
+                end = std::max(end, otherEnd);
+            }
+            return OTIO_NS::TimeRange::range_from_start_end_time(start, end);
+        }
+
+        void App::_playRangeUpdate()
+        {
+            FTK_P();
+            auto player = p.player->get();
+            if (!player || p.activeFiles.empty())
+                return;
+            const OTIO_NS::TimeRange range = _getPlayRange(
+                player->getTimeline(),
+                player->getCompare());
+            if (!tl::compareExact(range, player->getTimeRange()))
+            {
+                // A copy: the update replaces the list it is given.
+                const auto activeFiles = p.activeFiles;
+                _activeUpdate(activeFiles);
+            }
+        }
+
         void App::_activeUpdate(const std::vector<std::shared_ptr<models::FilesModelItem> >& activeFiles)
         {
             FTK_P();
@@ -1604,18 +1767,53 @@ namespace djv
                 {
                     p.activeFiles.front()->speed = player->getSpeed();
                     p.activeFiles.front()->currentTime = player->getCurrentTime();
-                    p.activeFiles.front()->inOutRange = player->getInOutRange();
+                    p.activeFiles.front()->inOutRange = getInOutMarks(player);
                 }
             }
 
             std::shared_ptr<tl::Player> player;
+            // The files compared with the current one, first: the range
+            // played takes them in.
+            std::vector<std::shared_ptr<tl::Timeline> > compare;
+            for (size_t i = 1; i < activeFiles.size(); ++i)
+            {
+                auto j = std::find(p.files.begin(), p.files.end(), activeFiles[i]);
+                if (j != p.files.end())
+                {
+                    if (auto timeline = _getTimeline(j - p.files.begin()))
+                    {
+                        compare.push_back(timeline);
+                    }
+                }
+            }
             if (!activeFiles.empty())
             {
                 if (!p.activeFiles.empty() && activeFiles[0] == p.activeFiles[0])
                 {
                     player = p.player->get();
+                    // A range of its own is a new player. What this one was
+                    // set to was kept above; the in/out range only if it was
+                    // narrowed, or the new one would stop where this ended.
+                    if (player)
+                    {
+                        const OTIO_NS::TimeRange range = _getPlayRange(player->getTimeline(), compare);
+                        if (!tl::compareExact(range, player->getTimeRange()))
+                        {
+                            auto& item = activeFiles.front();
+                            if (item->inOutRange.has_value() &&
+                                tl::compareExact(item->inOutRange.value(), player->getTimeRange()))
+                            {
+                                item->inOutRange.reset();
+                            }
+                            if (item->currentTime.has_value() && !range.contains(item->currentTime.value()))
+                            {
+                                item->currentTime.reset();
+                            }
+                            player.reset();
+                        }
+                    }
                 }
-                else
+                if (!player)
                 {
                     auto i = std::find(p.files.begin(), p.files.end(), activeFiles[0]);
                     if (i != p.files.end())
@@ -1625,6 +1823,7 @@ namespace djv
                             try
                             {
                                 tl::PlayerOptions playerOptions;
+                                playerOptions.timeRange = _getPlayRange(timeline, compare);
                                 playerOptions.audioDevice = p.audioModel->getDevice();
                                 playerOptions.cache = getCacheOptions();
                                 playerOptions.audioBufferFrameCount =
@@ -1659,18 +1858,6 @@ namespace djv
                 if (currentTime.has_value())
                 {
                     player->seek(*currentTime);
-                }
-                std::vector<std::shared_ptr<tl::Timeline> > compare;
-                for (size_t i = 1; i < activeFiles.size(); ++i)
-                {
-                    auto j = std::find(p.files.begin(), p.files.end(), activeFiles[i]);
-                    if (j != p.files.end())
-                    {
-                        if (auto timeline = _getTimeline(j - p.files.begin()))
-                        {
-                            compare.push_back(timeline);
-                        }
-                    }
                 }
                 player->setCompare(compare);
                 player->setCompareTime(p.filesModel->getCompareTime());

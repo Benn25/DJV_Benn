@@ -248,6 +248,7 @@ namespace djv
             std::shared_ptr<ftk::ListObserver<int> > layersObserver;
             std::shared_ptr<ftk::ListObserver<std::string> > mediaReferenceKeysObserver;
             std::shared_ptr<ftk::Observer<tl::CompareTime> > compareTimeObserver;
+            std::shared_ptr<ftk::Observer<tl::CompareOptions> > playRangeObserver;
             std::shared_ptr<ftk::Observer<std::pair<ftk::V2I, double> > > viewPosZoomObserver;
             std::shared_ptr<ftk::Observer<bool> > viewFramedObserver;
             std::shared_ptr<ftk::Observer<tl::AudioDeviceID> > audioDeviceObserver;

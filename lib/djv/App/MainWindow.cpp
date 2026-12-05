@@ -170,6 +170,8 @@ namespace djv
 
             std::shared_ptr<ftk::Observer<std::shared_ptr<tl::Player> > > playerObserver;
             std::shared_ptr<ftk::Observer<tl::CompareOptions> > compareOptionsObserver;
+            std::shared_ptr<ftk::Observer<tl::CompareOptions> > compareTimelinesObserver;
+            bool compareTimelines = true;
             std::shared_ptr<ftk::Observer<tl::OCIOOptions> > ocioOptionsObserver;
             std::shared_ptr<ftk::Observer<tl::LUTOptions> > lutOptionsObserver;
             std::shared_ptr<ftk::Observer<ftk::ImageType> > colorBufferObserver;
@@ -561,6 +563,19 @@ namespace djv
                 {
                     auto app = _p->app.lock();
                     app->getFilesModel()->setCompareOptions(value);
+                });
+
+            // The files compared with the current one have a timeline each
+            // in a comparison, and none when only the current file is shown.
+            p.compareTimelinesObserver = ftk::Observer<tl::CompareOptions>::create(
+                app->getFilesModel()->observeCompareOptions(),
+                [this](const tl::CompareOptions& value)
+                {
+                    FTK_P();
+                    p.timelineWidget->setTimelines(
+                        p.compareTimelines && value.compare != tl::Compare::None ?
+                        std::optional<std::vector<std::shared_ptr<tl::Timeline> > >() :
+                        std::vector<std::shared_ptr<tl::Timeline> >());
                 });
 
             p.ocioOptionsObserver = ftk::Observer<tl::OCIOOptions>::create(
@@ -1162,8 +1177,14 @@ namespace djv
             // current file's and no other. Off until asked for: a comparison
             // is usually something done to the picture, and the timelines
             // are what is compared when the files are two cuts.
+            p.compareTimelines = settings.compareTimelines;
+            bool comparing = true;
+            if (auto app = p.app.lock())
+            {
+                comparing = app->getFilesModel()->getCompareOptions().compare != tl::Compare::None;
+            }
             p.timelineWidget->setTimelines(
-                settings.compareTimelines ?
+                settings.compareTimelines && comparing ?
                 std::optional<std::vector<std::shared_ptr<tl::Timeline> > >() :
                 std::vector<std::shared_ptr<tl::Timeline> >());
             p.timelineWidget->setAutoScroll(settings.autoScroll);

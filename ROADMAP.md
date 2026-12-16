@@ -48,7 +48,8 @@ Status legend: `[ ]` todo · `[~]` in progress · `[x]` done
 | 20b50444c | **Wipe**: the line appears near the pointer and drags freely; a rotation handle at 25% of the picture's smaller side, a center dot, antialiased. Shift = finer, Ctrl = snap; double click resets. |
 | bc27d0c37 (tl 9fb3bd6a) | **Compared timelines shown by default**: one row per file, striped with an amber line where a file has no frames. |
 | 03a1a2434 | **Export in the background**: a snapshot taken at the click (range incl. the A-B range, files, compare, color), a progress bar + cancel cross in the status bar; the app stays usable; frames arriving later are not added, frames re-rendered inside the range are. |
-| (this commit; tl 63109084) | **Compare: the range played is the union of A and B** (by timecode: where each file's times fall; from the start of file: from A's start, as long as the longest). B's new / re-rendered frames are watched like A's. B stays drawn where A has no frame; a whole in/out range is no longer saved as if it were a user mark. |
+| 349ef1c77 (tl 63109084) | **Compare: the range played is the union of A and B** (by timecode: where each file's times fall; from the start of file: from A's start, as long as the longest). B's new / re-rendered frames are watched like A's. B stays drawn where A has no frame; a whole in/out range is no longer saved as if it were a user mark. |
+| (this commit) | **UI scales with the screen**: the display scale is the one on a 4K screen (1.5 = Windows' 150%); other resolutions get the same proportion (1440p 1.0, 1080p 0.75), measured on the screen's shorter side, checked every second (Parsec resolution switches, window moved). Settings > Style > "Scale with the screen", on by default. |
 
 Build only DJV after code changes: `rebuild-djv-only.bat` (a few minutes) instead of the full `build-djv.bat`.
 

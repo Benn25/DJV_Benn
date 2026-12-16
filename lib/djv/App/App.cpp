@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // Copyright Contributors to the DJV project.
 
+#include <djv/UI/Fluid.h>
 #include <djv/App/AppPrivate.h>
 #include <djv/App/ShellAssociations.h>
 #include <djv/UI/SysInfoDialog.h>
@@ -836,6 +837,20 @@ namespace djv
                     _openHandedOver();
                 });
 
+            // The screen's resolution can change under the window -- Parsec
+            // sets the host's to the client's -- or the window move to
+            // another screen. Looked at once a second: a scale that has not
+            // changed is not set again.
+            _displayScaleUpdate();
+            p.screenScaleTimer = ftk::Timer::create(_context);
+            p.screenScaleTimer->setRepeating(true);
+            p.screenScaleTimer->start(
+                std::chrono::seconds(1),
+                [this]
+                {
+                    _displayScaleUpdate();
+                });
+
             if (p.cmdLine.listCommands->found())
             {
                 for (const auto& command : p.commandsModel->getCommands())
@@ -1381,6 +1396,39 @@ namespace djv
             else
             {
                 p.recoveredAutosave.reset();
+            }
+        }
+    }
+}
+
+namespace djv
+{
+    namespace app
+    {
+        void App::_displayScaleUpdate()
+        {
+            FTK_P();
+            const models::StyleSettings style = p.settingsModel->getStyle();
+            float value = style.displayScale;
+            // The command line's scale is used as given.
+            if (style.screenScale && !getDisplayScaleCmdLineOption()->found())
+            {
+                // On Auto, the scale Windows gives a 4K screen at its
+                // recommended 150%.
+                value = ui::getScreenDisplayScale(value > 0.F ? value : 1.5F);
+            }
+            if (value != getDisplayScale())
+            {
+                setDisplayScale(value);
+                if (style.screenScale)
+                {
+                    _context->log(
+                        "djv::app::App",
+                        ftk::Format("Display scale {0}: the screen is {1}x{2}").
+                            arg(value).
+                            arg(ui::getScreenWidth()).
+                            arg(ui::getScreenHeight()).str());
+                }
             }
         }
     }

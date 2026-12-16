@@ -852,7 +852,7 @@ namespace djv
                     auto style = getStyle();
                     style->setColorControls(value.colorControls);
                     setColorStyle(value.colorStyle);
-                    setDisplayScale(value.displayScale);
+                    _displayScaleUpdate();
                 });
 
             p.miscSettingsObserver = ftk::Observer<models::MiscSettings>::create(

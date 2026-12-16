@@ -423,6 +423,10 @@ namespace djv
 
             //! A new player when the range played has changed.
             void _playRangeUpdate();
+
+            //! The display scale from the settings, scaled with the screen
+            //! when they say so.
+            void _displayScaleUpdate();
             std::filesystem::path _layerStacksDir() const;
             std::optional<models::Layer> _makeLayer(
                 const ftk::Path&,

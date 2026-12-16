@@ -167,6 +167,7 @@ namespace djv
             //! SingleInstance.h.
             std::unique_ptr<InstanceReceiver> instanceReceiver;
             std::shared_ptr<ftk::Timer> instanceTimer;
+            std::shared_ptr<ftk::Timer> screenScaleTimer;
             //! With DJV_CACHE_BENCH set, logs how fast the video cache fills.
             std::shared_ptr<ftk::Timer> cacheBenchTimer;
             std::chrono::steady_clock::time_point cacheBenchStart;

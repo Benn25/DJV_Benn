@@ -32,6 +32,7 @@ namespace djv
             std::shared_ptr<djv::ui::FloatValueSlider> brightnessSlider;
             std::shared_ptr<djv::ui::FloatValueSlider> contrastSlider;
             std::shared_ptr<ftk::ComboBox> displayScaleComboBox;
+            std::shared_ptr<ftk::CheckBox> screenScaleCheckBox;
             std::shared_ptr<ftk::CheckBox> tooltipsCheckBox;
             std::shared_ptr<ftk::FormLayout> layout;
 
@@ -63,6 +64,14 @@ namespace djv
             p.displayScaleComboBox = djv::ui::ComboBox::create(context, _getDisplayScaleLabels());
             p.displayScaleComboBox->setHStretch(ftk::Stretch::Expanding);
 
+            p.screenScaleCheckBox = djv::ui::CheckBox::create(context);
+            p.screenScaleCheckBox->setHStretch(ftk::Stretch::Expanding);
+            p.screenScaleCheckBox->setTooltip(
+                "The text and the controls take the same part of the screen "
+                "whatever its resolution.\n\n"
+                "The display scale is then the one on a 4K screen (Auto: 1.5); "
+                "a 1080p screen gets half of it, a 1440p screen two thirds.");
+
 
             // Whether the interface explains itself is of a piece with how
             // it looks; it was the last thing in a section called
@@ -79,6 +88,7 @@ namespace djv
             p.layout->addRow("Brightness:", p.brightnessSlider);
             p.layout->addRow("Contrast:", p.contrastSlider);
             p.layout->addRow("Display scale:", p.displayScaleComboBox);
+            p.layout->addRow("Scale with the screen:", p.screenScaleCheckBox);
             p.layout->addRow("Enable tooltips:", p.tooltipsCheckBox);
 
             p.miscObserver = ftk::Observer<models::MiscSettings>::create(
@@ -147,6 +157,14 @@ namespace djv
                     p.settings->setStyle(settings);
                 });
 
+            p.screenScaleCheckBox->setCheckedCallback(
+                [this](bool value)
+                {
+                    FTK_P();
+                    auto settings = p.settings->getStyle();
+                    settings.screenScale = value;
+                    p.settings->setStyle(settings);
+                });
         }
 
         StyleSettingsWidget::StyleSettingsWidget() :
@@ -226,6 +244,7 @@ namespace djv
                 i != p.displayScales.end() ?
                 (i - p.displayScales.begin()) + 1 :
                 -1);
+            p.screenScaleCheckBox->setChecked(value.screenScale);
 
         }
     }

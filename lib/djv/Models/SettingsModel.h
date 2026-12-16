@@ -314,8 +314,13 @@ namespace djv
         //! Style settings.
         struct DJV_MODELS_API_TYPE StyleSettings
         {
-            //! Zero follows the display.
+            //! Zero follows the display. With screenScale, the scale on a 4K
+            //! screen.
             float displayScale = 0.F;
+            //! The interface takes the same part of the screen whatever its
+            //! resolution: the display scale is the one on a 4K screen, and
+            //! a smaller screen gets a proportionally smaller one.
+            bool screenScale = true;
             ftk::ColorControls colorControls;
             ftk::ColorStyle colorStyle = ftk::ColorStyle::Dark;
 

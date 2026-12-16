@@ -1057,6 +1057,7 @@ namespace djv
         void to_json(nlohmann::json& json, const StyleSettings& value)
         {
             json["DisplayScale"] = value.displayScale;
+            json["ScreenScale"] = value.screenScale;
             json["ColorControls"] = value.colorControls;
             json["ColorStyle"] = to_string(value.colorStyle);
         }
@@ -1301,6 +1302,10 @@ namespace djv
         void from_json(const nlohmann::json& json, StyleSettings& value)
         {
             json.at("DisplayScale").get_to(value.displayScale);
+            if (json.contains("ScreenScale"))
+            {
+                json.at("ScreenScale").get_to(value.screenScale);
+            }
             // A style that is no longer offered, such as the Custom one
             // there used to be, is left at the default.
             from_string(json.at("ColorStyle").get<std::string>(), value.colorStyle);

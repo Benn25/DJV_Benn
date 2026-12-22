@@ -288,6 +288,10 @@ namespace djv
         {
             bool startPlayback = false;
 
+            //! Mark the cuts of a video or sequence: found in the frames as
+            //! they are read for playback, so it costs no extra reading.
+            bool cutMarkers = true;
+
             bool operator == (const PlaybackSettings&) const = default;
         };
 

@@ -1035,6 +1035,7 @@ namespace djv
         {
             std::shared_ptr<models::SettingsModel> settings;
             std::shared_ptr<ftk::CheckBox> startPlaybackCheckBox;
+            std::shared_ptr<ftk::CheckBox> cutMarkersCheckBox;
             std::shared_ptr<ftk::FormLayout> layout;
 
             std::shared_ptr<ftk::Observer<models::PlaybackSettings> > settingsObserver;
@@ -1051,12 +1052,17 @@ namespace djv
             p.settings = settings;
 
             p.startPlaybackCheckBox = djv::ui::CheckBox::create(context);
+            p.cutMarkersCheckBox = djv::ui::CheckBox::create(context);
+            p.cutMarkersCheckBox->setTooltip(
+                "Add a marker at each cut of a video or sequence, found as "
+                "its frames are read for playback.");
 
             p.layout = ftk::FormLayout::create(context);
 
             _setWidget(p.layout);
             p.layout->setSpacingRole(ftk::SizeRole::SpacingSmall);
             p.layout->addRow("Play on open:", p.startPlaybackCheckBox);
+            p.layout->addRow("Mark cuts:", p.cutMarkersCheckBox);
 
             p.settingsObserver = ftk::Observer<models::PlaybackSettings>::create(
                 settings->observePlayback(),
@@ -1064,6 +1070,16 @@ namespace djv
                 {
                     FTK_P();
                     p.startPlaybackCheckBox->setChecked(value.startPlayback);
+                    p.cutMarkersCheckBox->setChecked(value.cutMarkers);
+                });
+
+            p.cutMarkersCheckBox->setCheckedCallback(
+                [this](bool value)
+                {
+                    FTK_P();
+                    auto settings = p.settings->getPlayback();
+                    settings.cutMarkers = value;
+                    p.settings->setPlayback(settings);
                 });
 
             p.startPlaybackCheckBox->setCheckedCallback(

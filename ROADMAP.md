@@ -49,7 +49,12 @@ Status legend: `[ ]` todo · `[~]` in progress · `[x]` done
 | bc27d0c37 (tl 9fb3bd6a) | **Compared timelines shown by default**: one row per file, striped with an amber line where a file has no frames. |
 | 03a1a2434 | **Export in the background**: a snapshot taken at the click (range incl. the A-B range, files, compare, color), a progress bar + cancel cross in the status bar; the app stays usable; frames arriving later are not added, frames re-rendered inside the range are. |
 | 349ef1c77 (tl 63109084) | **Compare: the range played is the union of A and B** (by timecode: where each file's times fall; from the start of file: from A's start, as long as the longest). B's new / re-rendered frames are watched like A's. B stays drawn where A has no frame; a whole in/out range is no longer saved as if it were a user mark. |
-| (this commit) | **UI scales with the screen**: the display scale is the one on a 4K screen (1.5 = Windows' 150%); other resolutions get the same proportion (1440p 1.0, 1080p 0.75), measured on the screen's shorter side, checked every second (Parsec resolution switches, window moved). Settings > Style > "Scale with the screen", on by default. |
+| 731ed5ba6 | **UI scales with the screen**: the display scale is the one on a 4K screen (1.5 = Windows' 150%); other resolutions get the same proportion (1440p 1.0, 1080p 0.75), measured on the screen's shorter side, checked every second (Parsec resolution switches, window moved). Settings > Style > "Scale with the screen", on by default. |
+| (this commit; tl 09d71ae0) | **Cuts marked automatically**: a 32x18 signature of each frame is taken as it enters the cache (nothing is read twice); a cut is a change at least 3x its neighbours', so fast moves and flashes are left alone. Light blue "Cut" markers, not counted as a change to the review, removed with the file. Settings > Playback "Mark cuts", on by default. |
+| (this commit) | **Drawing and marker buttons** right of the FPS: draw, erase, undo, redo, clear, add marker. Right click: assign a shortcut (a key in use is refused, keys in use listed) or clear it. **M** adds a marker, or removes the one on the frame; Mute has no default key any more. |
+| (this commit) | **Ctrl + middle drag sizes the interface** anywhere but over the picture, saved on release, as in Blender. |
+| (this commit; tl 09d71ae0) | **Scrubbing on every timeline row** in a comparison: B's, the file names, the gaps. |
+| (this commit) | One popup per right click: a control's own popup no longer gets the tool bars' menu on top of it. |
 
 Build only DJV after code changes: `rebuild-djv-only.bat` (a few minutes) instead of the full `build-djv.bat`.
 

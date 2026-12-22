@@ -65,6 +65,8 @@
 #include <ftk/UI/IconSystem.h>
 #include <ftk/UI/Label.h>
 #include <ftk/UI/Menu.h>
+#include <ftk/UI/IWidgetPopup.h>
+#include <ftk/UI/IMenuPopup.h>
 #include <ftk/UI/MenuBar.h>
 #include <ftk/UI/RowLayout.h>
 #include <ftk/UI/ScreenshotTag.h>
@@ -84,20 +86,42 @@ namespace djv
             // sync and the toggles go through the same commands; the Window
             // menu remains the complete inventory, and these are a second
             // door to part of it.
+            //! Whether the click being answered has opened a popup of its
+            //! own: a combo box's list, the speed or the volume. ftk opens a
+            //! context menu when no widget claims the right button, and
+            //! these open on it without claiming it -- both opened, one over
+            //! the other. The widget's own is the one meant; it stays alone.
+            bool hasOpenPopup(const std::weak_ptr<ftk::IWidget>& windowWeak)
+            {
+                if (auto window = windowWeak.lock())
+                {
+                    for (const auto& child : window->getChildren())
+                    {
+                        if (std::dynamic_pointer_cast<ftk::IMenuPopup>(child) ||
+                            std::dynamic_pointer_cast<ftk::IWidgetPopup>(child))
+                        {
+                            return true;
+                        }
+                    }
+                }
+                return false;
+            }
+
             std::function<std::shared_ptr<ftk::Menu>(void)> chromeMenuCallback(
                 const std::shared_ptr<ftk::Context>& context,
+                const std::weak_ptr<ftk::IWidget>& windowWeak,
                 const std::shared_ptr<WindowActions>& windowActions,
                 const std::vector<std::string>& names)
             {
                 std::weak_ptr<ftk::Context> contextWeak(context);
                 std::weak_ptr<WindowActions> windowActionsWeak(windowActions);
                 return
-                    [contextWeak, windowActionsWeak, names]() ->
+                    [contextWeak, windowWeak, windowActionsWeak, names]() ->
                     std::shared_ptr<ftk::Menu>
                     {
                         auto context = contextWeak.lock();
                         auto windowActions = windowActionsWeak.lock();
-                        if (!context || !windowActions)
+                        if (!context || !windowActions || hasOpenPopup(windowWeak))
                             return nullptr;
                         auto out = ftk::Menu::create(context);
                         auto actions = windowActions->getActions();
@@ -459,11 +483,14 @@ namespace djv
             p.bottomToolBar->setParent(p.layout);
             p.statusBar->setParent(p.layout);
 
+            const std::weak_ptr<ftk::IWidget> windowWeak = shared_from_this();
+
             // Each context menu offers the band it belongs to, and only
             // that band; the Window menu remains the one place that lists
             // every piece of chrome together.
             p.toolBarLayout->setContextMenuCallback(chromeMenuCallback(
                 context,
+                windowWeak,
                 p.windowActions,
                 {
                     "FileToolBar",
@@ -483,11 +510,11 @@ namespace djv
                 "StatusToolBar"
             };
             p.timelineWidget->setContextMenuCallback(
-                chromeMenuCallback(context, p.windowActions, bottomChrome));
+                chromeMenuCallback(context, windowWeak, p.windowActions, bottomChrome));
             p.bottomToolBar->setContextMenuCallback(
-                chromeMenuCallback(context, p.windowActions, bottomChrome));
+                chromeMenuCallback(context, windowWeak, p.windowActions, bottomChrome));
             p.statusBar->setContextMenuCallback(
-                chromeMenuCallback(context, p.windowActions, bottomChrome));
+                chromeMenuCallback(context, windowWeak, p.windowActions, bottomChrome));
 
             // The viewport, and the tab bar over it, offer every toggle:
             // the viewport can never be hidden, so this is the one door that
@@ -496,6 +523,7 @@ namespace djv
             // menu about the tool rather than the window's.
             auto chromeMenu = chromeMenuCallback(
                 context,
+                windowWeak,
                 p.windowActions,
                 {
                     "FileToolBar",
@@ -522,9 +550,9 @@ namespace djv
 
             // The Tools panel is a band of its own.
             p.toolsWidget->setContextMenuCallback(
-                chromeMenuCallback(context, p.windowActions, { "Tools" }));
+                chromeMenuCallback(context, windowWeak, p.windowActions, { "Tools" }));
             p.leftToolsWidget->setContextMenuCallback(
-                chromeMenuCallback(context, p.windowActions, { "Tools" }));
+                chromeMenuCallback(context, windowWeak, p.windowActions, { "Tools" }));
 
             // Unless the application has something to settle first, which
             // then shows it itself (App::isSetupReady()).

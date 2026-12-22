@@ -75,7 +75,8 @@ namespace djv
             // Register the shortcuts.
             _addShortcut("VolumeUp", ftk::Key::Period);
             _addShortcut("VolumeDown", ftk::Key::Comma);
-            _addShortcut("Mute", ftk::Key::M);
+            // No key: M adds a marker, as in Blender.
+            _addShortcut("Mute");
 
             _shortcutsUpdate(app->getSettingsModel()->getShortcuts());
 

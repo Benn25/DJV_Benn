@@ -4,6 +4,7 @@ set(HEADERS
     AudioMenu.h
     AudioTool.h
     BottomToolBar.h
+    ShortcutButton.h
     Benchmark.h
     Capture.h
     ColorActions.h
@@ -66,11 +67,13 @@ set(SOURCE
     AppFiles.cpp
     AppLayers.cpp
     AppModels.cpp
+    AppCuts.cpp
     AppReview.cpp
     AudioActions.cpp
     AudioMenu.cpp
     AudioTool.cpp
     BottomToolBar.cpp
+    ShortcutButton.cpp
     Benchmark.cpp
     Capture.cpp
     ColorActions.cpp

@@ -83,6 +83,9 @@ Benn's personal fork of DJV, a media player, tuned for reviewing **Blender rende
 - **In/out ranges** are saved on the files model item when the player is replaced. Only a narrowed one is kept (`getInOutMarks`); the whole range is not a mark.
 - **Auto-reload** (`App::_autoReload`, `_frameTimesCheck`): sequences that grow or whose frames are written over are read again, B's too in a comparison. This runs only while stopped.
 - **Background export** (`lib/djv/UI/ExportWidget.cpp`): a snapshot is taken at the click, rendered on ticks, and written on a thread. Progress shows in the status bar (`App/StatusBar.cpp` `ExportBar`).
+- **Cut markers** (`lib/djv/App/AppCuts.cpp`): the player's cache thread takes a signature of each frame (tlRender `Timeline/FrameSignature.cpp`); a 250 ms timer collects them and compares neighbours. Thresholds are at the top of `AppCuts.cpp`; the log says which frames were marked.
+- **Interface size drag** (`App::_scaleDragEvent` in `lib/djv/App/App.cpp`): an SDL event filter sees Ctrl + middle before ftk does; a click without a drag is handed back.
+- **Shortcuts:** only those changed from their defaults are saved. Check a new default key against every `_addShortcut` call, written `ftk::Key::X` alone or in a `KeyShortcut`.
 - **Wipe overlay:** `lib/djv/UI/Viewport.cpp` (`_wipeGeometry`, `_wipeHit`, `_wipeDragMove`).
 - **ftk gotchas:**
   - `TriMesh` indices are 1-based.

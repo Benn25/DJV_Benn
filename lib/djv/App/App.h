@@ -427,6 +427,20 @@ namespace djv
             //! The display scale from the settings, scaled with the screen
             //! when they say so.
             void _displayScaleUpdate();
+
+        public:
+            //! Ctrl and the middle button dragged up or down anywhere but over
+            //! the picture: the interface's size, as Blender's Ctrl and the
+            //! middle button do over a region. Given every event SDL queues;
+            //! false holds one back. Public only for the event filter.
+            bool _scaleDragEvent(void* sdlEvent);
+
+        private:
+            void _scaleDragTick();
+            void _scaleDragApply(bool save);
+
+            //! Collect the frames' signatures and mark the cuts they show.
+            void _cutMarkersTick();
             std::filesystem::path _layerStacksDir() const;
             std::optional<models::Layer> _makeLayer(
                 const ftk::Path&,

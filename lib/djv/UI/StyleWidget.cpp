@@ -27,6 +27,9 @@ namespace djv
 
             const std::vector<float> displayScales = ftk::getDisplayScales();
             float autoDisplayScale = 0.F;
+            //! A scale that is not one of the presets: set by Ctrl and a
+            //! drag. Listed last while it is the one set.
+            float customDisplayScale = 0.F;
 
             std::shared_ptr<ftk::ComboBox> colorStyleComboBox;
             std::shared_ptr<djv::ui::FloatValueSlider> brightnessSlider;
@@ -154,6 +157,10 @@ namespace djv
                     {
                         settings.displayScale = p.displayScales[value - 1];
                     }
+                    else
+                    {
+                        return;
+                    }
                     p.settings->setStyle(settings);
                 });
 
@@ -222,6 +229,10 @@ namespace djv
             {
                 out.push_back(ftk::Format("{0}").arg(d).str());
             }
+            if (p.customDisplayScale > 0.F)
+            {
+                out.push_back(ftk::Format("{0}").arg(p.customDisplayScale).str());
+            }
             return out;
         }
 
@@ -238,12 +249,21 @@ namespace djv
                 p.displayScales.begin(),
                 p.displayScales.end(),
                 value.displayScale);
+            const float custom =
+                value.displayScale > 0.F && i == p.displayScales.end() ?
+                value.displayScale :
+                0.F;
+            if (custom != p.customDisplayScale)
+            {
+                p.customDisplayScale = custom;
+                p.displayScaleComboBox->setItems(_getDisplayScaleLabels());
+            }
             p.displayScaleComboBox->setCurrentIndex(
                 value.displayScale <= 0.F ?
                 0 :
                 i != p.displayScales.end() ?
                 (i - p.displayScales.begin()) + 1 :
-                -1);
+                static_cast<int>(p.displayScales.size()) + 1);
             p.screenScaleCheckBox->setChecked(value.screenScale);
 
         }

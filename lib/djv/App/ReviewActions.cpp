@@ -219,6 +219,51 @@ namespace djv
                     }
                 });
 
+            // A marker at the current frame and nothing else, as Blender's
+            // M: no tool opens and no text is asked for, so the keys go on
+            // working the timeline. Again on a frame that has one takes it
+            // away.
+            _addCommand(
+                "AddMarker",
+                "Add a marker at the current frame, or remove the one there.",
+                [appWeak](const nlohmann::json&)
+                {
+                    if (auto app = appWeak.lock())
+                    {
+                        if (auto player = app->observePlayer()->get())
+                        {
+                            const OTIO_NS::RationalTime time = player->getCurrentTime();
+                            const auto markersModel = app->getMarkersModel();
+                            // The frame's own markers: a span over it is
+                            // about more than this frame, and stays.
+                            std::vector<std::string> here;
+                            for (const auto& marker : markersModel->getMarkers())
+                            {
+                                if (marker.range.has_value() &&
+                                    marker.range->duration().rescaled_to(time.rate()).value() <= 1.0 &&
+                                    marker.range->start_time().rescaled_to(time.rate()).round() == time.round())
+                                {
+                                    here.push_back(marker.id);
+                                }
+                            }
+                            if (!here.empty())
+                            {
+                                for (const auto& id : here)
+                                {
+                                    markersModel->remove(id);
+                                }
+                                return;
+                            }
+                            markersModel->add(
+                                OTIO_NS::TimeRange(
+                                    time,
+                                    OTIO_NS::RationalTime(1.0, time.rate())),
+                                std::string(),
+                                std::string());
+                        }
+                    }
+                });
+
             _addCommand(
                 "AddRange",
                 "Open the review tool and add a marker for the timeline "
@@ -298,6 +343,10 @@ namespace djv
             _actions["AddNote"] = ftk::Action::create(
                 "Add Marker",
                 _command("AddNote"));
+            _actions["AddMarker"] = ftk::Action::create(
+                "Add or Remove Marker Here",
+                "MarkerAdd",
+                _command("AddMarker"));
             _actions["AddRange"] = ftk::Action::create(
                 "Add Range",
                 _command("AddRange"));
@@ -380,6 +429,7 @@ namespace djv
             _addShortcut("ClearDrawing", "Clear drawing");
             _addShortcut("AddNote", "Add a marker");
             _addShortcut("AddRange", "Add a range");
+            _addShortcut("AddMarker", "Add or remove a marker here", ftk::KeyShortcut(ftk::Key::M));
             // No keys: Shift, Control and Alt on the arrows go to the ends,
             // by seconds and by ten frames.
             _addShortcut("PrevFrame", "Previous marker");

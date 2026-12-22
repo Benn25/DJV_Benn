@@ -2,6 +2,12 @@
 // Copyright Contributors to the DJV project.
 
 #include <djv/UI/Fluid.h>
+
+#if defined(FTK_SDL3)
+#include <SDL3/SDL.h>
+#endif // FTK_SDL3
+
+#include <cstring>
 #include <djv/App/AppPrivate.h>
 #include <djv/App/ShellAssociations.h>
 #include <djv/UI/SysInfoDialog.h>
@@ -379,7 +385,11 @@ namespace djv
         {}
 
         App::~App()
-        {}
+        {
+#if defined(FTK_SDL3)
+            SDL_SetEventFilter(nullptr, nullptr);
+#endif // FTK_SDL3
+        }
 
         std::shared_ptr<App> App::create(
             const std::shared_ptr<ftk::Context>& context,
@@ -842,6 +852,34 @@ namespace djv
             // another screen. Looked at once a second: a scale that has not
             // changed is not set again.
             _displayScaleUpdate();
+#if defined(FTK_SDL3)
+            // Ctrl and the middle button dragged: SDL's filter sees the
+            // events before ftk does, so a press it takes reaches no widget.
+            SDL_SetEventFilter(
+                [](void* userData, SDL_Event* event)
+                {
+                    return static_cast<App*>(userData)->_scaleDragEvent(event);
+                },
+                this);
+            p.scaleDragTimer = ftk::Timer::create(_context);
+            p.scaleDragTimer->setRepeating(true);
+            p.scaleDragTimer->start(
+                std::chrono::milliseconds(15),
+                [this]
+                {
+                    _scaleDragTick();
+                });
+#endif // FTK_SDL3
+            // A few times a second is enough: the cuts are found as the
+            // frames are read, and a frame read waits here at no cost.
+            p.cutMarkersTimer = ftk::Timer::create(_context);
+            p.cutMarkersTimer->setRepeating(true);
+            p.cutMarkersTimer->start(
+                std::chrono::milliseconds(250),
+                [this]
+                {
+                    _cutMarkersTick();
+                });
             p.screenScaleTimer = ftk::Timer::create(_context);
             p.screenScaleTimer->setRepeating(true);
             p.screenScaleTimer->start(
@@ -1408,6 +1446,9 @@ namespace djv
         void App::_displayScaleUpdate()
         {
             FTK_P();
+            // Not while the interface is being sized by hand.
+            if (p.scaleDrag.active || p.scaleDrag.release)
+                return;
             const models::StyleSettings style = p.settingsModel->getStyle();
             float value = style.displayScale;
             // The command line's scale is used as given.
@@ -1429,6 +1470,170 @@ namespace djv
                             arg(ui::getScreenWidth()).
                             arg(ui::getScreenHeight()).str());
                 }
+            }
+        }
+    }
+}
+
+namespace djv
+{
+    namespace app
+    {
+        bool App::_scaleDragEvent(void* value)
+        {
+#if defined(FTK_SDL3)
+            FTK_P();
+            static_assert(sizeof(SDL_Event) <= 128);
+            SDL_Event* event = static_cast<SDL_Event*>(value);
+            auto& d = p.scaleDrag;
+            if (d.bypass > 0)
+            {
+                // A click handed back, on its way to the widgets.
+                if (SDL_EVENT_MOUSE_BUTTON_DOWN == event->type ||
+                    SDL_EVENT_MOUSE_BUTTON_UP == event->type)
+                {
+                    --d.bypass;
+                }
+                return true;
+            }
+            switch (event->type)
+            {
+            case SDL_EVENT_MOUSE_BUTTON_DOWN:
+                if (!d.active &&
+                    !d.release &&
+                    !d.reinject &&
+                    SDL_BUTTON_MIDDLE == event->button.button &&
+                    (SDL_GetModState() & SDL_KMOD_CTRL) &&
+                    !(SDL_GetModState() & (SDL_KMOD_SHIFT | SDL_KMOD_ALT)) &&
+                    p.mainWindow &&
+                    event->button.windowID == p.mainWindow->getID())
+                {
+                    // Over the picture it is the viewport's: Ctrl and
+                    // a button there are its own.
+                    const float contentScale = p.mainWindow->getContentScale();
+                    const ftk::V2I pos(
+                        static_cast<int>(event->button.x * contentScale),
+                        static_cast<int>(event->button.y * contentScale));
+                    const auto& viewport = p.mainWindow->getViewport();
+                    if (viewport &&
+                        viewport->isVisible(false) &&
+                        ftk::contains(viewport->getGeometry(), pos))
+                    {
+                        break;
+                    }
+                    d = Private::ScaleDrag();
+                    d.active = true;
+                    d.startY = d.y = event->button.y;
+                    const models::StyleSettings style = p.settingsModel->getStyle();
+                    d.startScale = d.scale =
+                        style.displayScale > 0.F ? style.displayScale :
+                        style.screenScale ? 1.5F :
+                        getDisplayScale();
+                    std::memcpy(d.down.data(), event, sizeof(SDL_Event));
+                    return false;
+                }
+                break;
+            case SDL_EVENT_MOUSE_MOTION:
+                if (d.active)
+                {
+                    d.y = event->motion.y;
+                    if (!d.dragging && std::abs(d.y - d.startY) > 4.F)
+                    {
+                        d.dragging = true;
+                    }
+                    return false;
+                }
+                break;
+            case SDL_EVENT_MOUSE_BUTTON_UP:
+                if (d.active && SDL_BUTTON_MIDDLE == event->button.button)
+                {
+                    d.active = false;
+                    if (d.dragging)
+                    {
+                        d.release = true;
+                    }
+                    else
+                    {
+                        // A click: Ctrl and a click are other things'.
+                        std::memcpy(d.up.data(), event, sizeof(SDL_Event));
+                        d.reinject = true;
+                    }
+                    return false;
+                }
+                break;
+            default: break;
+            }
+#endif // FTK_SDL3
+            return true;
+        }
+
+        void App::_scaleDragTick()
+        {
+#if defined(FTK_SDL3)
+            FTK_P();
+            auto& d = p.scaleDrag;
+            if (d.reinject)
+            {
+                d.reinject = false;
+                d.bypass = 2;
+                SDL_PushEvent(reinterpret_cast<SDL_Event*>(d.down.data()));
+                SDL_PushEvent(reinterpret_cast<SDL_Event*>(d.up.data()));
+            }
+            if (d.active && d.dragging)
+            {
+                _scaleDragApply(false);
+            }
+            if (d.release)
+            {
+                _scaleDragApply(true);
+                d.release = false;
+            }
+#endif // FTK_SDL3
+        }
+
+        void App::_scaleDragApply(bool save)
+        {
+            FTK_P();
+            auto& d = p.scaleDrag;
+            // Up is larger; 250 points doubles it, as a drag in Blender
+            // goes. In twentieths: each change lays the whole interface
+            // out again.
+            const float scale = std::clamp(
+                std::round(d.startScale * std::exp2((d.startY - d.y) / 250.F) * 20.F) / 20.F,
+                .5F,
+                4.F);
+            const models::StyleSettings style = p.settingsModel->getStyle();
+            if (scale != d.scale)
+            {
+                d.scale = scale;
+                const float value = style.screenScale ?
+                    ui::getScreenDisplayScale(scale) :
+                    scale;
+                if (value != getDisplayScale())
+                {
+                    setDisplayScale(value);
+                }
+                if (p.mainWindow)
+                {
+                    p.mainWindow->getViewport()->showReport(
+                        style.screenScale ?
+                            ftk::Format("Interface scale {0} (at 4K)").arg(scale).str() :
+                            ftk::Format("Interface scale {0}").arg(scale).str(),
+                        ftk::Color4F(.8F, .8F, .8F));
+                }
+            }
+            if (save && scale != d.startScale)
+            {
+                // Kept on the release, as Blender does, and written now
+                // rather than at the exit.
+                models::StyleSettings value = style;
+                value.displayScale = scale;
+                p.settingsModel->setStyle(value);
+                p.settingsModel->save();
+                getSettings()->save();
+                _context->log(
+                    "djv::app::App",
+                    ftk::Format("Interface scale set to {0}").arg(scale).str());
             }
         }
     }

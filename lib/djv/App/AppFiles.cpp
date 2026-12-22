@@ -1829,6 +1829,10 @@ namespace djv
                                 playerOptions.audioBufferFrameCount =
                                     p.settingsModel->getAudio().bufferFrameCount;
                                 player = tl::Player::create(_context, timeline, playerOptions);
+                                // From the first frame read: the cuts are
+                                // found in what playback reads anyway.
+                                player->setFrameSignatures(
+                                    p.settingsModel->getPlayback().cutMarkers);
                             }
                             catch (const std::exception& e)
                             {

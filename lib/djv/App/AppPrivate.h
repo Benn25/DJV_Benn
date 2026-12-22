@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <array>
 #include <djv/App/App.h>
 #include <djv/App/SingleInstance.h>
 #include <djv/UI/ExportWidget.h>
@@ -168,6 +169,47 @@ namespace djv
             std::unique_ptr<InstanceReceiver> instanceReceiver;
             std::shared_ptr<ftk::Timer> instanceTimer;
             std::shared_ptr<ftk::Timer> screenScaleTimer;
+
+            //! Ctrl and the middle button dragged to size the interface.
+            struct ScaleDrag
+            {
+                //! A press held back: until the release, it is ours.
+                bool active = false;
+                //! Moved far enough to be a drag rather than a click.
+                bool dragging = false;
+                float startY = 0.F;
+                float y = 0.F;
+                //! The display scale as set -- the one at 4K when it scales
+                //! with the screen -- at the press, and now.
+                float startScale = 1.F;
+                float scale = 1.F;
+                //! Released after a drag: the scale is saved.
+                bool release = false;
+                //! Released without a drag: the click is handed back.
+                bool reinject = false;
+                int bypass = 0;
+                std::array<uint8_t, 128> down = {};
+                std::array<uint8_t, 128> up = {};
+            };
+            ScaleDrag scaleDrag;
+            std::shared_ptr<ftk::Timer> scaleDragTimer;
+            //! The cuts found in the file shown, from the signatures of its
+            //! frames as the player reads them (AppCuts.cpp).
+            struct CutMarkers
+            {
+                std::string path;
+                bool enabled = false;
+                std::map<int64_t, std::vector<float> > signatures;
+                //! The distance from the frame before, by frame.
+                std::map<int64_t, float> distances;
+                //! The frames found to be cuts: each marked once, and not
+                //! again once its marker is taken away.
+                std::set<int64_t> cuts;
+                //! The markers added, to take away with the file.
+                std::vector<std::string> markerIds;
+            };
+            CutMarkers cutMarkers;
+            std::shared_ptr<ftk::Timer> cutMarkersTimer;
             //! With DJV_CACHE_BENCH set, logs how fast the video cache fills.
             std::shared_ptr<ftk::Timer> cacheBenchTimer;
             std::chrono::steady_clock::time_point cacheBenchStart;

@@ -29,6 +29,7 @@
 #include <ftk/UI/Spacer.h>
 #include <ftk/UI/ToolBar.h>
 #include <ftk/UI/ToolButton.h>
+#include <djv/App/ShortcutButton.h>
 #include <ftk/Core/Format.h>
 
 #include <algorithm>
@@ -201,6 +202,28 @@ namespace djv
             time->addWidget(p.durationLabel);
             time->addWidget(p.timeUnitsWidget);
             time->addWidget(p.speedButton);
+            // Drawing and markers, by the time: what a review does to the
+            // frame being looked at. A right click on a button sets its
+            // shortcut.
+            ftk::Divider::create(context, ftk::Orientation::Horizontal, hLayout);
+            auto draw = ftk::ToolBar::create(context, ftk::Orientation::Horizontal, hLayout);
+            draw->setSpacingRole(ftk::SizeRole::None);
+            ftk::setScreenshotTag(draw, "Playback.DrawControls");
+            {
+                const auto& reviewActionsMap = reviewActions->getActions();
+                for (const std::string name : { "Draw", "Erase", "Undo", "Redo", "ClearDrawing", "AddMarker" })
+                {
+                    const auto i = reviewActionsMap.find(name);
+                    if (i != reviewActionsMap.end())
+                    {
+                        draw->addWidget(ShortcutToolButton::create(
+                            context,
+                            i->second,
+                            app->getSettingsModel(),
+                            "Review/" + name));
+                    }
+                }
+            }
             auto spacer = ftk::Spacer::create(context, ftk::Orientation::Horizontal, p.layout);
             spacer->setHStretch(ftk::Stretch::Expanding);
             auto audio = ftk::ToolBar::create(context, ftk::Orientation::Horizontal, p.layout);

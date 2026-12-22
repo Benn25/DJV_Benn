@@ -1052,6 +1052,7 @@ namespace djv
         void to_json(nlohmann::json& json, const PlaybackSettings& value)
         {
             json["StartPlayback"] = value.startPlayback;
+            json["CutMarkers"] = value.cutMarkers;
         }
 
         void to_json(nlohmann::json& json, const StyleSettings& value)
@@ -1274,6 +1275,10 @@ namespace djv
         void from_json(const nlohmann::json& json, PlaybackSettings& value)
         {
             json.at("StartPlayback").get_to(value.startPlayback);
+            if (json.contains("CutMarkers"))
+            {
+                json.at("CutMarkers").get_to(value.cutMarkers);
+            }
         }
 
         void from_json(const nlohmann::json& json, ShortcutsSettings& value)
